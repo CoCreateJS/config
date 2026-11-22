@@ -114,7 +114,9 @@ async function saveConfig(filePath, content) {
     try {
         const targetPath = path.isAbsolute(filePath) ? filePath : path.resolve(process.cwd(), filePath);
         const outputString = `export default ${JSON.stringify(content, null, 2)};\n`;
-        fs.writeFileSync(targetPath, outputString, 'utf8');
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(targetPath, outputString, { encoding: 'utf8', mode: 0o600 });
+        fs.chmodSync(targetPath, 0o600);
     } catch (error) {
         console.error(`[@cocreate/config] Failed to save configuration at ${filePath}:`, error.message);
     }
@@ -129,12 +131,16 @@ registerAdapter({
     clearLocalStorage: () => {},
 
     getGlobalConfig: async () => {
-        const globalConfigPath = path.resolve(os.homedir(), 'CoCreate.config.js');
-        return await loadConfig(globalConfigPath);
+        const globalConfigPath = path.join(os.homedir(), '.cocreate', 'config.js');
+        if (fs.existsSync(globalConfigPath)) return await loadConfig(globalConfigPath);
+
+        // Read the previous global location until it has been migrated.
+        const legacyConfigPath = path.join(os.homedir(), 'CoCreate.config.js');
+        return await loadConfig(legacyConfigPath);
     },
 
     setGlobalConfig: async (config) => {
-        const globalConfigPath = path.resolve(os.homedir(), 'CoCreate.config.js');
+        const globalConfigPath = path.join(os.homedir(), '.cocreate', 'config.js');
         await saveConfig(globalConfigPath, config);
     },
 

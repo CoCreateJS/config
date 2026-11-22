@@ -67,7 +67,7 @@ export function get(key) {
         return localVal;
     }
 
-    // 3. Check cached global config file (~/.cocreate/config.json)
+    // 3. Check cached global config file (~/.cocreate/config.js)
     const globalVal = getValueFromObject(globalConfigCache, key);
     if (globalVal !== undefined && globalVal !== null) {
         return globalVal;
@@ -173,7 +173,7 @@ async function resolveValue(val) {
  * 
  * @param {Object|string} [items] - Configuration structure or singular key to look up
  * @param {boolean} [env=true] - Synced environment options
- * @param {boolean} [globalSetting=true] - Sync back to global user config file (~/.cocreate/config.json)
+ * @param {boolean} [globalSetting=true] - Sync back to global user config file (~/.cocreate/config.js)
  * @param {string} [configPath='CoCreate.config.js'] - Configuration file path
  * @returns {Promise<Object>} Resolved configuration object
  */
