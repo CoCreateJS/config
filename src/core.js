@@ -398,7 +398,7 @@ function mergeConfigs(docs = [], scope = {}) {
  */
 export async function query(options = {}, db) {
     const { cluster, server, worker, type, enabled = true } = options;
-    const organization_id = options.organization_id || get('organization_id');
+    const organizationId = options.organizationId || get('organizationId');
 
     const queryFilter = { enabled };
     if (type) queryFilter.type = Array.isArray(type) ? { $in: type } : type;
@@ -421,7 +421,7 @@ export async function query(options = {}, db) {
     const request = {
         method: "db.object.read",
         array: "configs",
-        organization_id,
+        organizationId,
         filter: {
             query: queryFilter,
             // Later config records overwrite earlier ones during the merge.

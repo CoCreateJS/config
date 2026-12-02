@@ -27,13 +27,13 @@ test('server adapter preserves flat storage in global config and inherited envir
     assert.deepEqual(JSON.parse(JSON.stringify(loaded.storage)), storage);
     adapter.setEnv('storage', loaded.storage);
     assert.deepEqual(JSON.parse(environment.storage), storage);
-    adapter.setEnv('organization_id', 'platform');
-    assert.equal(environment.organization_id, 'platform');
+    adapter.setEnv('organizationId', 'platform');
+    assert.equal(environment.organizationId, 'platform');
 });
 
 test('server environment adapter resolves structured manager JSON while preserving primitive strings', () => {
     let adapter;
-    const environment = { manager: JSON.stringify({ organization_id: 'platform', host: 'platform.test', apiKey: 'test-key' }),
+    const environment = { manager: JSON.stringify({ organizationId: 'platform', host: 'platform.test', apiKey: 'test-key' }),
         primitive: 'true', number: '42', malformed: '{invalid' };
     const source = fs.readFileSync(require.resolve('../src/server.js'), 'utf8')
         .replace(/^import .*;$/gm, '').replace('export default configAPI;', '');
