@@ -389,7 +389,7 @@ function mergeConfigs(docs = [], scope = {}) {
 }
 
 /**
- * Asynchronously queries the `configs` array via CoCreateDB (`object.read`)
+ * Asynchronously queries the `configs` array via CoCreateDB (`db.object.read`)
  * matching the target runtime scope (`cluster`, `server`, `worker`) and merges them into an operational object.
  * 
  * @param {Object} [options={}] - Query filters and runtime scope targets; type may be a string or array
@@ -419,7 +419,7 @@ export async function query(options = {}, db) {
     }
 
     const request = {
-        method: "object.read",
+        method: "db.object.read",
         array: "configs",
         organization_id,
         filter: {
