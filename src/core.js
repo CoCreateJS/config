@@ -389,14 +389,14 @@ function mergeConfigs(docs = [], scope = {}) {
 }
 
 /**
- * Asynchronously queries the `configs` collection via CoCreate CRUD (`object.read`)
+ * Asynchronously queries the `configs` array via CoCreateDB (`object.read`)
  * matching the target runtime scope (`cluster`, `server`, `worker`) and merges them into an operational object.
  * 
  * @param {Object} [options={}] - Query filters and runtime scope targets; type may be a string or array
- * @param {Object} [crud] - Initialized CoCreate CRUD interface
+ * @param {Object} [db] - Initialized database interface
  * @returns {Promise<Object>} Consolidated runtime configuration state
  */
-export async function query(options = {}, crud) {
+export async function query(options = {}, db) {
     const { cluster, server, worker, type, enabled = true } = options;
     const organization_id = options.organization_id || get('organization_id');
 
@@ -418,7 +418,7 @@ export async function query(options = {}, crud) {
         queryFilter.$or = scopeConditions;
     }
 
-    const crudRequest = {
+    const request = {
         method: "object.read",
         array: "configs",
         organization_id,
@@ -429,8 +429,9 @@ export async function query(options = {}, crud) {
         }
     };
 
-    if (crud?.send) {
-        const response = await crud.send(crudRequest);
+    const execute = db?.execute ?? db?.send;
+    if (typeof execute === "function") {
+        const response = await execute.call(db, request);
         const docs = response?.data || response?.object || [];
         return mergeConfigs(docs, { cluster, server, worker });
     }
