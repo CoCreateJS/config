@@ -420,7 +420,7 @@ export async function queryForServer(type, serverContext) {
     if (!organizationId || typeof execute !== 'function') return {};
 
     const request = {
-        method: "db.object.read",
+        execute: "db.object.read",
         array: "configs",
         organizationId,
         filter: {
