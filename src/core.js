@@ -8,7 +8,6 @@ import { dotNotationToObject, getValueFromObject } from '@cocreate/utils';
 
 // Global in-memory key-value state store for runtime configuration settings
 let configMemory = {};
-
 // Cache stores for loaded local and global configuration files
 let localConfigCache = {};
 let globalConfigCache = {};
@@ -346,18 +345,16 @@ export async function prompt(items, env = true, globalSetting = true, configPath
 
 export const request = prompt;
 
-/**
- * Helper to check if a document's target key matches a runtime target scope ID.
- * 
- * @param {string|Array<string>} [docTarget] - Target scope defined on the micro-config document
- * @param {string} [currentTargetId] - Active scope ID of the requesting server/worker/cluster
- * @returns {boolean} True if scope matches
- */
-function isTargetMatch(docTarget, currentTargetId) {
-    if (!docTarget || docTarget === "default" || docTarget === "*") return true;
-    if (!currentTargetId) return true;
-    if (Array.isArray(docTarget)) return docTarget.includes(currentTargetId);
-    return docTarget === currentTargetId;
+const isWildcard = value => value === undefined || value === null || value === "default" || value === "*";
+
+function targetRank(docTarget, currentTargetIds = []) {
+    if (isWildcard(docTarget)) return 0;
+    const targets = Array.isArray(docTarget) ? docTarget : [docTarget];
+    if (targets.some(isWildcard)) return 0;
+    const targetIndex = currentTargetIds.findIndex(id => targets.includes(id));
+    if (targetIndex < 0) return -1;
+    // Earlier IDs are canonical (for example server.id); later IDs are aliases.
+    return Math.max(1, currentTargetIds.length - targetIndex);
 }
 
 /**
@@ -376,9 +373,9 @@ function mergeConfigs(docs = [], scope = {}) {
     for (const doc of docs) {
         if (!doc || doc.enabled === false) continue;
 
-        const matchesCluster = isTargetMatch(doc.cluster, scope.cluster);
-        const matchesServer = isTargetMatch(doc.server, scope.server);
-        const matchesWorker = isTargetMatch(doc.worker, scope.worker);
+        const matchesCluster = targetRank(doc.cluster, scope.cluster) >= 0;
+        const matchesServer = targetRank(doc.server, scope.server) >= 0;
+        const matchesWorker = targetRank(doc.worker, scope.worker) >= 0;
 
         if (matchesCluster && matchesServer && matchesWorker && doc.config) {
             dotNotationToObject(doc.config, consolidated);
@@ -388,55 +385,55 @@ function mergeConfigs(docs = [], scope = {}) {
     return consolidated;
 }
 
+function configSpecificity(doc, scope) {
+    const cluster = targetRank(doc.cluster, scope.cluster);
+    const server = targetRank(doc.server, scope.server);
+    const worker = targetRank(doc.worker, scope.worker);
+    if (cluster < 0 || server < 0 || worker < 0) return -1;
+    return cluster * 2 + server * 8 + worker * 32;
+}
+
 /**
- * Asynchronously queries the `configs` array via CoCreateDB (`db.object.read`)
- * matching the target runtime scope (`cluster`, `server`, `worker`) and merges them into an operational object.
+ * Loads enabled config records for a type from the initialized server's database,
+ * matching wildcard and current cluster, server and worker scopes.
  * 
- * @param {Object} [options={}] - Query filters and runtime scope targets; type may be a string or array
- * @param {Object} [db] - Initialized database interface
+ * @param {string} type - Config record type to resolve
  * @returns {Promise<Object>} Consolidated runtime configuration state
  */
-export async function query(options = {}, db) {
-    const { cluster, server, worker, type, enabled = true } = options;
-    const organizationId = options.organizationId || get('organizationId');
+export async function query(type) {
+    return queryForServer(type, null);
+}
 
-    const queryFilter = { enabled };
-    if (type) queryFilter.type = Array.isArray(type) ? { $in: type } : type;
+/** @private Bind a query to one composed server context. */
+export async function queryForServer(type, serverContext) {
+    if (typeof type !== 'string' || !type.trim()) return {};
+    type = type.trim();
 
-    const scopeConditions = [];
-    if (cluster) {
-        scopeConditions.push({ cluster: { $in: [cluster, "default", "*"] } }, { cluster: { $exists: false } });
-    }
-    if (server) {
-        scopeConditions.push({ server: { $in: [server, "default", "*"] } }, { server: { $exists: false } });
-    }
-    if (worker) {
-        scopeConditions.push({ worker: { $in: [worker, "default", "*"] } }, { worker: { $exists: false } });
-    }
+    const db = serverContext?.db;
+    const organizationId = serverContext?.organizationId || serverContext?.uuid;
+    const cluster = serverContext?.cluster_id ? [serverContext.cluster_id] : [];
+    const server = [serverContext?.id, serverContext?.host].filter(Boolean);
+    const worker = serverContext?.workerId == null ? [] : [serverContext.workerId];
+    const scope = { cluster, server, worker };
 
-    if (scopeConditions.length > 0) {
-        queryFilter.$or = scopeConditions;
-    }
+    const execute = db?.execute ?? db?.send;
+    if (!organizationId || typeof execute !== 'function') return {};
 
     const request = {
         method: "db.object.read",
         array: "configs",
         organizationId,
         filter: {
-            query: queryFilter,
-            // Later config records overwrite earlier ones during the merge.
+            query: { enabled: true, type },
             sort: [{ key: "_id", direction: "asc" }]
         }
     };
 
-    const execute = db?.execute ?? db?.send;
-    if (typeof execute === "function") {
-        const response = await execute.call(db, request);
-        const docs = response?.data || response?.object || [];
-        return mergeConfigs(docs, { cluster, server, worker });
-    }
-
-    return {};
+    const response = await execute.call(db, request);
+    const docs = (response?.data || response?.object || [])
+        .filter(doc => configSpecificity(doc, scope) >= 0)
+        .sort((a, b) => configSpecificity(a, scope) - configSpecificity(b, scope));
+    return mergeConfigs(docs, scope);
 }
 
 // Bind configuration API methods directly to request/prompt function

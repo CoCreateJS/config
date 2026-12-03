@@ -37,6 +37,22 @@ $ npm i @cocreate/config
 $ yarn install @cocreate/config
 ```
 
+## Server usage
+
+Initialize Config with the composing server and keep the returned API on that
+server. Server-side `query(type)` uses its organization, DB, cluster, server ID,
+and worker scope automatically. Matching wildcard settings are merged first,
+then more specific settings override them.
+
+```js
+server.config = await Config.init(server);
+
+const settings = await server.config.query('service');
+```
+
+The browser build does not provide `init()` or a server database, so
+`query(type)` returns an empty object there.
+
 # Table of Contents
 
 -   [Table of Contents](#table-of-contents)

@@ -22,7 +22,7 @@ import readline from 'node:readline';
 import { promisify } from 'node:util';
 import { exec as childExec } from 'node:child_process';
 
-import { configAPI, registerAdapter } from './core.js';
+import { configAPI, queryForServer, registerAdapter } from './core.js';
 
 const exec = promisify(childExec);
 
@@ -170,6 +170,17 @@ registerAdapter({
     loadConfig,
     saveConfig
 });
+
+/** Attach a server-bound Config API to a composing server. */
+function init(server) {
+    const api = (...args) => configAPI(...args);
+    Object.assign(api, configAPI);
+    api.query = type => queryForServer(type, server);
+    api.init = init;
+    return api;
+}
+
+configAPI.init = init;
 
 export default configAPI;
 
