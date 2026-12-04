@@ -1,3 +1,26 @@
+# [3.0.0](https://github.com/CoCreateJS/config/compare/v2.0.2...v3.0.0) (2026-12-04)
+
+
+* feat!: use camelCase identity fields ([517ad7a](https://github.com/CoCreateJS/config/commit/517ad7a51c5d0c641ec9a1a41047a7c632d8596b))
+
+
+### Bug Fixes
+
+* align CRUD methods with DB namespace ([284d006](https://github.com/CoCreateJS/config/commit/284d006ac9faa2febbba62ba3cc46fc08ea2abc4))
+* **config:** use native browser localStorage ([8863e17](https://github.com/CoCreateJS/config/commit/8863e17a8654b16401adfeaccb353468f3808a3d))
+* standardize execute database payloads ([1269117](https://github.com/CoCreateJS/config/commit/126911711fb07b659fc35a686dd1f0dddfa98e39))
+
+
+### Features
+
+* bind config queries to server scope ([a102fcd](https://github.com/CoCreateJS/config/commit/a102fcd6abf8e4bfe66da7f2d1a9f7f1d939bcc5))
+* **config:** store global config in .cocreate ([ce14f90](https://github.com/CoCreateJS/config/commit/ce14f90c2d09946aa94a205a6edd860fce80caad))
+
+
+### BREAKING CHANGES
+
+* Replace organization_id and user_id contracts with organizationId and userId.
+
 ## [2.0.2](https://github.com/CoCreateJS/config/compare/v2.0.1...v2.0.2) (2026-11-07)
 
 
