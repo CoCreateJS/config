@@ -17,22 +17,12 @@
 
 import { configAPI, registerAdapter } from './core.js';
 
-let localStorageImpl = null;
-// Config is read synchronously during socket initialization, before imports settle.
+let nativeLocalStorage = null;
 try {
-    if (typeof window !== 'undefined') localStorageImpl = window.localStorage;
+    if (typeof window !== 'undefined') nativeLocalStorage = window.localStorage;
 } catch {
-    // The optional storage adapter can still provide its in-memory fallback.
+    // Storage may be unavailable in restricted browser contexts.
 }
-
-// Bypassing top-level await by using standard promise syntax for ES2017 compatibility
-import('@cocreate/local-storage')
-    .then((mod) => {
-        localStorageImpl = mod.default || mod;
-    })
-    .catch(() => {
-        // Retain the synchronous browser storage implementation.
-    });
 
 /**
  * Renders an interactive fallback HTML modal overlay in the browser
@@ -80,24 +70,24 @@ registerAdapter({
     isBrowser: true,
     
     getLocalStorageItem: (key) => {
-        return localStorageImpl ? localStorageImpl.getItem(key) : null;
+        return nativeLocalStorage ? nativeLocalStorage.getItem(key) : null;
     },
     
     setLocalStorageItem: (key, value) => {
-        if (localStorageImpl) {
-            localStorageImpl.setItem(key, value);
+        if (nativeLocalStorage) {
+            nativeLocalStorage.setItem(key, value);
         }
     },
     
     removeLocalStorageItem: (key) => {
-        if (localStorageImpl) {
-            localStorageImpl.removeItem(key);
+        if (nativeLocalStorage) {
+            nativeLocalStorage.removeItem(key);
         }
     },
     
     clearLocalStorage: () => {
-        if (localStorageImpl && typeof localStorageImpl.clear === 'function') {
-            localStorageImpl.clear();
+        if (nativeLocalStorage && typeof nativeLocalStorage.clear === 'function') {
+            nativeLocalStorage.clear();
         }
     },
 
