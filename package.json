@@ -1,16 +1,23 @@
 {
   "name": "@cocreate/config",
   "version": "3.0.0",
-  "description": "A convenient chain handler allows user to chain multiple CoCreate components together. When one action is complete next one will start. The sequence goes untill all config completed. Grounded on Vanilla javascript, easily configured using HTML5 attributes and/or JavaScript API.",
+  "description": "Composable, layered JavaScript configuration for browser and server applications, resolving application, project, global and environment settings through a consistent configuration interface.",
   "keywords": [
-    "config",
-    "low-code",
-    "realtime",
-    "realtime-framework",
-    "collaboration",
-    "shared-editing",
-    "html5-framework",
-    "javascript-framework"
+    "cocreatejs",
+    "javascript",
+    "nodejs",
+    "browser",
+    "configuration",
+    "configuration-driven",
+    "modular",
+    "runtime",
+    "environment-variables",
+    "server",
+    "client",
+    "layered-configuration",
+    "configuration-management",
+    "environment-configuration",
+    "runtime-configuration"
   ],
   "publishConfig": {
     "access": "public"
