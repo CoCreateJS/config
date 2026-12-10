@@ -1,6 +1,6 @@
 {
   "name": "@cocreate/config",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Composable, layered JavaScript configuration for browser and server applications, resolving application, project, global and environment settings through a consistent configuration interface.",
   "keywords": [
     "cocreatejs",

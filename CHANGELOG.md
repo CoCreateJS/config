@@ -1,3 +1,11 @@
+## [3.0.1](https://github.com/CoCreateJS/config/compare/v3.0.0...v3.0.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* scope runtime configuration by clusterId ([a1705d3](https://github.com/CoCreateJS/config/commit/a1705d3bf9b1c24e3af086a47ddf7533502cb7fc))
+* update dependencies and release automation ([bbbf653](https://github.com/CoCreateJS/config/commit/bbbf653ced365da2da463b69b99af9dcddd63d5c))
+
 # [3.0.0](https://github.com/CoCreateJS/config/compare/v2.0.2...v3.0.0) (2026-12-04)
 
 
