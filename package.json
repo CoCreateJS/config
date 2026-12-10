@@ -45,10 +45,10 @@
   "main": "./src/server.js",
   "browser": "./src/browser.js",
   "dependencies": {
-    "@cocreate/utils": "^2.0.3"
+    "@cocreate/utils": "^3.0.0"
   },
   "devDependencies": {
-    "@cocreate/webpack": "^2.0.2"
+    "@cocreate/webpack": "^3.0.0"
   },
   "allowScripts": {
     "@cocreate/utils@1.42.2": true,
