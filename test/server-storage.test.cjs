@@ -29,6 +29,8 @@ test('server adapter preserves flat storage in global config and inherited envir
     assert.deepEqual(JSON.parse(environment.storage), storage);
     adapter.setEnv('organizationId', 'platform');
     assert.equal(environment.organizationId, 'platform');
+    adapter.setEnv('clusterId', 'cluster-1');
+    assert.equal(environment.clusterId, 'cluster-1');
 });
 
 test('server environment adapter resolves structured manager JSON while preserving primitive strings', () => {

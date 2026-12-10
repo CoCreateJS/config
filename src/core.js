@@ -411,7 +411,7 @@ export async function queryForServer(type, serverContext) {
 
     const db = serverContext?.db;
     const organizationId = serverContext?.organizationId || serverContext?.uuid;
-    const cluster = serverContext?.cluster_id ? [serverContext.cluster_id] : [];
+    const cluster = serverContext?.clusterId ? [serverContext.clusterId] : [];
     const server = [serverContext?.id, serverContext?.host].filter(Boolean);
     const worker = serverContext?.workerId == null ? [] : [serverContext.workerId];
     const scope = { cluster, server, worker };
