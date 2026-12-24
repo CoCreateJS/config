@@ -25,8 +25,6 @@ let adapter = {
     getGlobalConfig: () => ({}),
     setGlobalConfig: (config) => { },
     getEnv: (key) => null,
-    setEnv: (key, value) => { },
-    removeEnv: (key) => { },
     getGitBranch: async () => null,
     prompt: async (question) => "",
     loadConfig: async (filePath) => ({}),
@@ -43,45 +41,36 @@ export function registerAdapter(envAdapter) {
     adapter = { ...adapter, ...envAdapter };
 }
 
+const isSetValue = value => value !== undefined && value !== null && value !== '';
+
+function resolveConfigValue(key, includeEnvironment = true) {
+    const localValue = getValueFromObject(localConfigCache, key);
+    if (isSetValue(localValue)) return { found: true, value: localValue };
+
+    if (includeEnvironment) {
+        const environmentValue = adapter.isBrowser
+            ? adapter.getLocalStorageItem(key)
+            : adapter.getEnv(key);
+        if (isSetValue(environmentValue)) return { found: true, value: environmentValue };
+    }
+
+    const globalConfig = adapter.isBrowser ? globalConfigCache : (adapter.getGlobalConfig() || {});
+    const globalValue = getValueFromObject(globalConfig, key);
+    if (isSetValue(globalValue)) return { found: true, value: globalValue };
+    return { found: false, value: undefined };
+}
+
 /**
  * Synchronously retrieves a configuration value by key.
- * Checks active in-memory overrides first, falling back to cached local/global config,
- * LocalStorage (browser), or process environment variables (server).
+ * Resolves project configuration, environment values, then current global values.
  * 
  * @param {string} key - Configuration key name
  * @returns {*} Configuration value, or null if not resolved
  */
 export function get(key) {
     if (!key || typeof key !== 'string') return null;
-
-    // 1. Check in-memory runtime overrides using dot-notation lookup
-    const memoryVal = getValueFromObject(configMemory, key);
-    if (memoryVal !== undefined && memoryVal !== null) {
-        return memoryVal;
-    }
-
-    // 2. Check cached local config file (e.g., CoCreate.config.js)
-    const localVal = getValueFromObject(localConfigCache, key);
-    if (localVal !== undefined && localVal !== null) {
-        return localVal;
-    }
-
-    // 3. Check cached global config file (~/.cocreate/config.js)
-    const globalVal = getValueFromObject(globalConfigCache, key);
-    if (globalVal !== undefined && globalVal !== null) {
-        return globalVal;
-    }
-
-    // 4. Fall back to environment adapters (Browser LocalStorage or Node env)
-    if (adapter.isBrowser) {
-        const storageVal = adapter.getLocalStorageItem(key);
-        if (storageVal !== null && storageVal !== undefined) return storageVal;
-    } else {
-        const envVal = adapter.getEnv(key);
-        if (envVal !== null && envVal !== undefined) return envVal;
-    }
-
-    return null;
+    const resolved = resolveConfigValue(key);
+    return resolved.found ? resolved.value : null;
 }
 
 /**
@@ -92,31 +81,35 @@ export function get(key) {
  * @returns {Object} API context for method chaining
  */
 export function set(key, value) {
-    configMemory[key] = value;
-
     if (adapter.isBrowser) {
         adapter.setLocalStorageItem(key, value);
     } else {
-        adapter.setEnv(key, value);
+        const globalConfig = adapter.getGlobalConfig() || {};
+        const updatedGlobalConfig = dotNotationToObject({ [key]: value }, globalConfig);
+        adapter.setGlobalConfig(updatedGlobalConfig);
+        globalConfigCache = updatedGlobalConfig;
     }
     return configAPI;
 }
 
 /**
- * Synchronously deletes a configuration key across memory and persistent environment scopes.
+ * Deletes a configuration key from the active persisted scope.
  * 
  * @param {string} key - Configuration key name
  * @returns {Object} API context for method chaining
  */
 export function del(key) {
-    delete configMemory[key];
     delete localConfigCache[key];
     delete globalConfigCache[key];
 
     if (adapter.isBrowser) {
         adapter.removeLocalStorageItem(key);
     } else {
-        adapter.removeEnv(key);
+        const globalConfig = adapter.getGlobalConfig() || {};
+        const parts = key.split('.');
+        const parent = parts.slice(0, -1).reduce((value, part) => value?.[part], globalConfig);
+        if (parent && typeof parent === 'object') delete parent[parts.at(-1)];
+        adapter.setGlobalConfig(globalConfig);
     }
     return configAPI;
 }
@@ -199,18 +192,14 @@ export async function prompt(items, env = true, globalSetting = true, configPath
     };
 
     let configData = {};
-    let updateGlobalFile = false;
     let variables = {};
-    const getMemoryValue = (key) => Object.prototype.hasOwnProperty.call(configMemory, key)
-        ? configMemory[key]
-        : getValueFromObject(configMemory, key);
-
     async function processPromptItems(targetItems) {
         if (typeof targetItems === 'string') {
             targetItems = { [targetItems]: '' };
         }
         for (let key of Object.keys(targetItems)) {
             let { value, prompt: userPrompt, choices, variable, parse } = targetItems[key] || {};
+            let persistValue = false;
 
             const placeholders = key.match(/{{\s*([\w\W]+?)\s*}}/g);
             if (placeholders && placeholders.length) {
@@ -228,9 +217,9 @@ export async function prompt(items, env = true, globalSetting = true, configPath
                 for (let choice of Object.keys(choices)) {
                     let isAnsweredChoice = true;
                     for (let choicekey of Object.keys(choices[choice])) {
-                        let choiceValue = getMemoryValue(choicekey) || getValueFromObject(localConfigCache, choicekey) || getValueFromObject(globalConfigCache, choicekey);
-                        if (choiceValue) {
-                            configData[choicekey] = choiceValue;
+                        const resolved = resolveConfigValue(choicekey, env);
+                        if (resolved.found) {
+                            configData[choicekey] = resolved.value;
                         } else {
                             isAnsweredChoice = false;
                         }
@@ -248,17 +237,8 @@ export async function prompt(items, env = true, globalSetting = true, configPath
                     }
                 }
             } else if (variable) {
-                let variableValue = getMemoryValue(key) ??
-                    getValueFromObject(localConfigCache, key) ??
-                    getValueFromObject(globalConfigCache, key);
-
-                if (
-                    (variableValue === undefined || variableValue === null || variableValue === '') &&
-                    env &&
-                    !adapter.isBrowser
-                ) {
-                    variableValue = adapter.getEnv(key);
-                }
+                const resolved = resolveConfigValue(key, env);
+                let variableValue = resolved.found ? resolved.value : undefined;
 
                 if (typeof variableValue === 'string') {
                     try {
@@ -283,37 +263,24 @@ export async function prompt(items, env = true, globalSetting = true, configPath
                     variables[`{{${variable}}}`] = value || await adapter.prompt(userPrompt || `${variable}: `);
                 }
             } else {
-                const memoryValue = getMemoryValue(key);
-                if (value || value === "") {
+                if (isSetValue(value)) {
                     configData[key] = value;
-                    if (globalSetting) {
-                        updateGlobalFile = true;
-                    }
-                } else if (
-                    memoryValue !== undefined &&
-                    memoryValue !== null &&
-                    memoryValue !== ''
-                ) {
-                    configData[key] = await resolveValue(memoryValue);
-                } else if (env && !adapter.isBrowser && adapter.getEnv(key)) {
-                    configData[key] = adapter.getEnv(key);
+                    persistValue = globalSetting;
                 } else {
-                    let localKey, globalKey;
-                    if ((localKey = getValueFromObject(localConfigCache, key))) {
-                        configData[key] = await resolveValue(localKey);
-                    } else if ((globalKey = getValueFromObject(globalConfigCache, key))) {
-                        configData[key] = await resolveValue(globalKey);
+                    const resolved = resolveConfigValue(key, env);
+                    if (resolved.found) {
+                        configData[key] = await resolveValue(resolved.value);
                     } else if (userPrompt || userPrompt === '') {
                         configData[key] = await adapter.prompt(userPrompt || `${key}: `);
-                        if (globalSetting) updateGlobalFile = true;
+                        persistValue = globalSetting;
                     }
                 }
 
                 if (configData[key] !== undefined) {
-                    // Parse and validate before publishing the value to memory,
-                    // the environment, or the global configuration file.
+                    // Parse before publishing through the selected persistence scope.
                     if (parse) configData[key] = parse(configData[key]);
-                    set(key, configData[key]);
+                    if (adapter.isBrowser || persistValue) set(key, configData[key]);
+                    else configMemory[key] = configData[key];
                 }
             }
         }
@@ -322,12 +289,6 @@ export async function prompt(items, env = true, globalSetting = true, configPath
     if (items) {
         await processPromptItems(items);
 
-        if (updateGlobalFile && !adapter.isBrowser) {
-            let updatedGlobalConfig = filterEmptyValues(
-                dotNotationToObject(configData, globalConfigCache)
-            );
-            await adapter.setGlobalConfig(updatedGlobalConfig);
-        }
     } else {
         configData = {
             ...filterEmptyValues(globalConfigCache),
@@ -335,7 +296,7 @@ export async function prompt(items, env = true, globalSetting = true, configPath
         };
 
         for (const [key, value] of Object.entries(configData)) {
-            set(key, value);
+            if (adapter.isBrowser) set(key, value);
         }
     }
 

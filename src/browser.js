@@ -102,8 +102,6 @@ registerAdapter({
     },
 
     getEnv: () => null,
-    setEnv: () => {},
-    removeEnv: () => {},
     
     getGitBranch: async () => null,
     prompt: browserPrompt,

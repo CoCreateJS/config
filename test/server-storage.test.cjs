@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 
-test('server adapter preserves flat storage in global config and inherited environment', async t => {
+test('server adapter persists global config without writing process environment', async t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cocreate-config-storage-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
     const environment = {};
@@ -22,15 +22,11 @@ test('server adapter preserves flat storage in global config and inherited envir
     const storage = {
         name: 'platform', provider: 'mongodb', connectionString: 'mongodb://example/platform'
     };
-    await adapter.setGlobalConfig({ storage });
-    const loaded = await adapter.getGlobalConfig();
+    adapter.setGlobalConfig({ storage });
+    const loaded = adapter.getGlobalConfig();
     assert.deepEqual(JSON.parse(JSON.stringify(loaded.storage)), storage);
-    adapter.setEnv('storage', loaded.storage);
-    assert.deepEqual(JSON.parse(environment.storage), storage);
-    adapter.setEnv('organizationId', 'platform');
-    assert.equal(environment.organizationId, 'platform');
-    adapter.setEnv('clusterId', 'cluster-1');
-    assert.equal(environment.clusterId, 'cluster-1');
+    assert.deepEqual(environment, {});
+    assert.ok(fs.readFileSync(path.join(directory, '.cocreate', 'config.js'), 'utf8').includes('"storage"'));
 });
 
 test('server environment adapter resolves structured manager JSON while preserving primitive strings', () => {

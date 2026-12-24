@@ -73,7 +73,7 @@ async function cliPrompt(question) {
  * @private
  * @environment server
  */
-async function loadConfig(filePath) {
+function loadConfig(filePath) {
     try {
         const resolvedPath = path.resolve(process.cwd(), filePath);
         if (!fs.existsSync(resolvedPath)) return {};
@@ -110,13 +110,15 @@ async function loadConfig(filePath) {
  * @private
  * @environment server
  */
-async function saveConfig(filePath, content) {
+function saveConfig(filePath, content) {
     try {
         const targetPath = path.isAbsolute(filePath) ? filePath : path.resolve(process.cwd(), filePath);
         const outputString = `export default ${JSON.stringify(content, null, 2)};\n`;
         fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(targetPath, outputString, { encoding: 'utf8', mode: 0o600 });
-        fs.chmodSync(targetPath, 0o600);
+        const temporaryPath = `${targetPath}.${process.pid || 'config'}.${Date.now()}.tmp`;
+        fs.writeFileSync(temporaryPath, outputString, { encoding: 'utf8', mode: 0o600 });
+        fs.chmodSync(temporaryPath, 0o600);
+        fs.renameSync(temporaryPath, targetPath);
     } catch (error) {
         console.error(`[@cocreate/config] Failed to save configuration at ${filePath}:`, error.message);
     }
@@ -130,18 +132,18 @@ registerAdapter({
     removeLocalStorageItem: () => {},
     clearLocalStorage: () => {},
 
-    getGlobalConfig: async () => {
+    getGlobalConfig: () => {
         const globalConfigPath = path.join(os.homedir(), '.cocreate', 'config.js');
-        if (fs.existsSync(globalConfigPath)) return await loadConfig(globalConfigPath);
+        if (fs.existsSync(globalConfigPath)) return loadConfig(globalConfigPath);
 
         // Read the previous global location until it has been migrated.
         const legacyConfigPath = path.join(os.homedir(), 'CoCreate.config.js');
-        return await loadConfig(legacyConfigPath);
+        return loadConfig(legacyConfigPath);
     },
 
-    setGlobalConfig: async (config) => {
+    setGlobalConfig: (config) => {
         const globalConfigPath = path.join(os.homedir(), '.cocreate', 'config.js');
-        await saveConfig(globalConfigPath, config);
+        saveConfig(globalConfigPath, config);
     },
 
     getEnv: (key) => {
@@ -153,16 +155,6 @@ registerAdapter({
         } catch {
             return value;
         }
-    },
-
-    setEnv: (key, value) => {
-        process.env[key] = value !== null && typeof value === 'object'
-            ? JSON.stringify(value)
-            : value;
-    },
-
-    removeEnv: (key) => {
-        delete process.env[key];
     },
 
     getGitBranch,
