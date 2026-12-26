@@ -60,6 +60,33 @@ function resolveConfigValue(key, includeEnvironment = true) {
     return { found: false, value: undefined };
 }
 
+async function resolvePromptValue(key, includeEnvironment = true) {
+    const localValue = getValueFromObject(localConfigCache, key);
+    if (isSetValue(localValue)) {
+        const value = await resolveValue(localValue);
+        if (isSetValue(value)) return { found: true, value };
+    }
+
+    if (includeEnvironment) {
+        const environmentValue = adapter.isBrowser
+            ? adapter.getLocalStorageItem(key)
+            : adapter.getEnv(key);
+        if (isSetValue(environmentValue)) {
+            const value = await resolveValue(environmentValue);
+            if (isSetValue(value)) return { found: true, value };
+        }
+    }
+
+    const globalConfig = adapter.isBrowser ? globalConfigCache : (adapter.getGlobalConfig() || {});
+    const globalValue = getValueFromObject(globalConfig, key);
+    if (isSetValue(globalValue)) {
+        const value = await resolveValue(globalValue);
+        if (isSetValue(value)) return { found: true, value };
+    }
+
+    return { found: false, value: undefined };
+}
+
 /**
  * Synchronously retrieves a configuration value by key.
  * Resolves project configuration, environment values, then current global values.
@@ -217,7 +244,7 @@ export async function prompt(items, env = true, globalSetting = true, configPath
                 for (let choice of Object.keys(choices)) {
                     let isAnsweredChoice = true;
                     for (let choicekey of Object.keys(choices[choice])) {
-                        const resolved = resolveConfigValue(choicekey, env);
+                        const resolved = await resolvePromptValue(choicekey, env);
                         if (resolved.found) {
                             configData[choicekey] = resolved.value;
                         } else {
@@ -237,7 +264,7 @@ export async function prompt(items, env = true, globalSetting = true, configPath
                     }
                 }
             } else if (variable) {
-                const resolved = resolveConfigValue(key, env);
+                const resolved = await resolvePromptValue(key, env);
                 let variableValue = resolved.found ? resolved.value : undefined;
 
                 if (typeof variableValue === 'string') {
@@ -267,7 +294,7 @@ export async function prompt(items, env = true, globalSetting = true, configPath
                     configData[key] = value;
                     persistValue = globalSetting;
                 } else {
-                    const resolved = resolveConfigValue(key, env);
+                    const resolved = await resolvePromptValue(key, env);
                     if (resolved.found) {
                         configData[key] = await resolveValue(resolved.value);
                     } else if (userPrompt || userPrompt === '') {
