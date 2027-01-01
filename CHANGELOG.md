@@ -1,3 +1,18 @@
+# [3.1.0](https://github.com/CoCreateJS/config/compare/v3.0.2...v3.1.0) (2027-01-01)
+
+
+### Bug Fixes
+
+* **config:** fall back when branch mapping is unresolved ([c6f16e6](https://github.com/CoCreateJS/config/commit/c6f16e671c68fa47468fbedcee448867d480b630))
+* **config:** restore empty value fallback ([81adc16](https://github.com/CoCreateJS/config/commit/81adc1622079b67f83ba88a143ea1168b644131e))
+* save pending modules/config changes ([8bf8f4b](https://github.com/CoCreateJS/config/commit/8bf8f4b4f99f6d9296976ed9aa605c6f9c51fa61))
+* update [@cocreate](https://github.com/cocreate) dependencies ([5e3b26d](https://github.com/CoCreateJS/config/commit/5e3b26d8c0a1051e0120f232caef58216f7284d3))
+
+
+### Features
+
+* improve configuration persistence, resolution and isolation ([9b91989](https://github.com/CoCreateJS/config/commit/9b9198988f67896ddc79a6a1ccd6a4943adfdb2e))
+
 ## [3.0.2](https://github.com/CoCreateJS/config/compare/v3.0.1...v3.0.2) (2026-12-13)
 
 
