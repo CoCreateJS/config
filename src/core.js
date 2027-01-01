@@ -47,6 +47,10 @@ function resolveConfigValue(key, includeEnvironment = true) {
     const localValue = getValueFromObject(localConfigCache, key);
     if (isSetValue(localValue)) return { found: true, value: localValue };
 
+    const globalConfig = adapter.isBrowser ? globalConfigCache : (adapter.getGlobalConfig() || {});
+    const globalValue = getValueFromObject(globalConfig, key);
+    if (isSetValue(globalValue)) return { found: true, value: globalValue };
+
     if (includeEnvironment) {
         const environmentValue = adapter.isBrowser
             ? adapter.getLocalStorageItem(key)
@@ -54,9 +58,6 @@ function resolveConfigValue(key, includeEnvironment = true) {
         if (isSetValue(environmentValue)) return { found: true, value: environmentValue };
     }
 
-    const globalConfig = adapter.isBrowser ? globalConfigCache : (adapter.getGlobalConfig() || {});
-    const globalValue = getValueFromObject(globalConfig, key);
-    if (isSetValue(globalValue)) return { found: true, value: globalValue };
     return { found: false, value: undefined };
 }
 
@@ -64,6 +65,13 @@ async function resolvePromptValue(key, includeEnvironment = true) {
     const localValue = getValueFromObject(localConfigCache, key);
     if (isSetValue(localValue)) {
         const value = await resolveValue(localValue);
+        if (isSetValue(value)) return { found: true, value };
+    }
+
+    const globalConfig = adapter.isBrowser ? globalConfigCache : (adapter.getGlobalConfig() || {});
+    const globalValue = getValueFromObject(globalConfig, key);
+    if (isSetValue(globalValue)) {
+        const value = await resolveValue(globalValue);
         if (isSetValue(value)) return { found: true, value };
     }
 
@@ -77,19 +85,12 @@ async function resolvePromptValue(key, includeEnvironment = true) {
         }
     }
 
-    const globalConfig = adapter.isBrowser ? globalConfigCache : (adapter.getGlobalConfig() || {});
-    const globalValue = getValueFromObject(globalConfig, key);
-    if (isSetValue(globalValue)) {
-        const value = await resolveValue(globalValue);
-        if (isSetValue(value)) return { found: true, value };
-    }
-
     return { found: false, value: undefined };
 }
 
 /**
  * Synchronously retrieves a configuration value by key.
- * Resolves project configuration, environment values, then current global values.
+ * Resolves project configuration, current global values, then environment values.
  * 
  * @param {string} key - Configuration key name
  * @returns {*} Configuration value, or null if not resolved
