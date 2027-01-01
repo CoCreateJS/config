@@ -149,6 +149,8 @@ registerAdapter({
     getEnv: (key) => {
         const value = process.env[key];
         if (value === undefined) return null;
+        const first = value.trimStart()[0];
+        if (first !== '{' && first !== '[') return value;
         try {
             const parsed = JSON.parse(value);
             return parsed !== null && typeof parsed === 'object' ? parsed : value;

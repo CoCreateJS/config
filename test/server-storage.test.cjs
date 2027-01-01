@@ -31,13 +31,15 @@ test('server adapter persists global config without writing process environment'
 
 test('server environment adapter resolves structured manager JSON while preserving primitive strings', () => {
     let adapter;
-    const environment = { manager: JSON.stringify({ organizationId: 'platform', host: 'platform.test', apiKey: 'test-key' }),
+    const manager = { organizationId: 'platform', host: 'platform.test', apiKey: 'test-key' };
+    const environment = { manager: JSON.stringify(manager), spacedManager: `  ${JSON.stringify(manager)}`,
         primitive: 'true', number: '42', malformed: '{invalid' };
     const source = fs.readFileSync(require.resolve('../src/server.js'), 'utf8')
         .replace(/^import .*;$/gm, '').replace('export default configAPI;', '');
     vm.runInNewContext(source, { fs, path, os, readline: {}, process: { env: environment }, console,
         promisify: () => async () => ({}), childExec() {}, configAPI: {}, registerAdapter: value => { adapter = value; } });
     assert.deepEqual(JSON.parse(JSON.stringify(adapter.getEnv('manager'))), JSON.parse(environment.manager));
+    assert.deepEqual(JSON.parse(JSON.stringify(adapter.getEnv('spacedManager'))), manager);
     assert.equal(adapter.getEnv('primitive'), 'true');
     assert.equal(adapter.getEnv('number'), '42');
     assert.equal(adapter.getEnv('malformed'), '{invalid');

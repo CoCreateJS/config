@@ -47,7 +47,7 @@ function resolveConfigValue(key, includeEnvironment = true) {
     const localValue = getValueFromObject(localConfigCache, key);
     if (isSetValue(localValue)) return { found: true, value: localValue };
 
-    const globalConfig = adapter.isBrowser ? globalConfigCache : (adapter.getGlobalConfig() || {});
+    const globalConfig = globalConfigCache;
     const globalValue = getValueFromObject(globalConfig, key);
     if (isSetValue(globalValue)) return { found: true, value: globalValue };
 
@@ -68,7 +68,7 @@ async function resolvePromptValue(key, includeEnvironment = true) {
         if (isSetValue(value)) return { found: true, value };
     }
 
-    const globalConfig = adapter.isBrowser ? globalConfigCache : (adapter.getGlobalConfig() || {});
+    const globalConfig = globalConfigCache;
     const globalValue = getValueFromObject(globalConfig, key);
     if (isSetValue(globalValue)) {
         const value = await resolveValue(globalValue);
@@ -138,6 +138,7 @@ export function del(key) {
         const parent = parts.slice(0, -1).reduce((value, part) => value?.[part], globalConfig);
         if (parent && typeof parent === 'object') delete parent[parts.at(-1)];
         adapter.setGlobalConfig(globalConfig);
+        globalConfigCache = globalConfig;
     }
     return configAPI;
 }

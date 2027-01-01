@@ -95,6 +95,97 @@ test('local, global, and environment values resolve in order while preserving pr
     assert.equal(values.externalAfterClear, 'external-value');
 });
 
+test('global resolution uses the prompt cache and set, del, and clear keep it consistent', t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cocreate-config-cache-'));
+    const project = path.join(home, 'project.js');
+    const globalConfig = path.join(home, '.cocreate', 'config.js');
+    fs.mkdirSync(path.dirname(globalConfig), { recursive: true });
+    fs.writeFileSync(project, 'export default { localValue: "local" };\n');
+    fs.writeFileSync(globalConfig, 'export default { globalValue: "global", nested: { deleteValue: "remove" } };\n');
+
+    const moduleUrl = pathToFileURL(path.resolve(__dirname, '../src/server.js')).href;
+    const script = `
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const home = process.env.HOME;
+        const globalPath = path.join(home, '.cocreate', 'config.js');
+        const readFileSync = fs.default.readFileSync;
+        let globalReads = 0;
+        fs.default.readFileSync = function (filePath, ...args) {
+            if (typeof filePath === 'string' && path.resolve(filePath) === globalPath) globalReads++;
+            return readFileSync.call(this, filePath, ...args);
+        };
+        const { default: config } = await import(${JSON.stringify(moduleUrl)});
+        process.env.globalValue = 'environment-global';
+        process.env.environmentValue = 'environment-fallback';
+        process.env.externalAfterClear = 'external-value';
+        const schema = { localValue: '', globalValue: '', environmentValue: '', missingValue: '' };
+        const first = await config.prompt(schema, true, false, ${JSON.stringify(project)});
+        const readsAfterPrompt = globalReads;
+        const readValues = [];
+        for (let i = 0; i < 1000; i++) {
+            readValues.push(config.get('globalValue'), config.get('environmentValue'), config.get('missingValue'));
+        }
+        const readsAfterCachedLookups = globalReads;
+        const cachedGlobalValue = config.get('globalValue');
+
+        fs.default.writeFileSync(globalPath, 'export default { globalValue: "external-refresh", nested: { deleteValue: "remove" } };\\n');
+        const beforePromptRefresh = config.get('globalValue');
+        const refreshed = await config.prompt(schema, true, false, ${JSON.stringify(project)});
+        const readsAfterPromptRefresh = globalReads;
+
+        config.set('nested.setValue', 'updated-by-set');
+        const afterSet = config.get('nested.setValue');
+        const readsAfterSet = globalReads;
+        config.delete('nested.deleteValue');
+        const afterDelete = config.get('nested.deleteValue');
+        const readsAfterDelete = globalReads;
+        const persistedText = readFileSync.call(fs.default, globalPath, 'utf8');
+
+        config.clear();
+        const afterClear = config.get('globalValue');
+        const readsAfterClear = globalReads;
+        const afterReload = await config.prompt(schema, true, false, ${JSON.stringify(project)});
+        const readsAfterReload = globalReads;
+        console.log(JSON.stringify({
+            first, cachedGlobalValue, readsAfterPrompt, readsAfterCachedLookups,
+            beforePromptRefresh, refreshed, readsAfterPromptRefresh,
+            afterSet, readsAfterSet, afterDelete, readsAfterDelete, persistedText,
+            afterClear, readsAfterClear, afterReload, readsAfterReload,
+            environmentAfterClear: process.env.externalAfterClear
+        }));
+    `;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+        cwd: home,
+        env: { ...process.env, HOME: home },
+        encoding: 'utf8'
+    });
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    assert.equal(result.status, 0, result.stderr);
+    const values = JSON.parse(result.stdout);
+    assert.equal(values.first.localValue, 'local');
+    assert.equal(values.first.globalValue, 'global');
+    assert.equal(values.first.environmentValue, 'environment-fallback');
+    assert.equal(values.cachedGlobalValue, 'global');
+    assert.equal(values.readsAfterPrompt, 1);
+    assert.equal(values.readsAfterCachedLookups, 1);
+    assert.equal(values.beforePromptRefresh, 'global');
+    assert.equal(values.refreshed.globalValue, 'external-refresh');
+    assert.equal(values.readsAfterPromptRefresh, 2);
+    assert.equal(values.afterSet, 'updated-by-set');
+    assert.equal(values.readsAfterSet, 3);
+    assert.equal(values.afterDelete, null);
+    assert.equal(values.readsAfterDelete, 4);
+    assert.match(values.persistedText, /updated-by-set/);
+    assert.match(values.persistedText, /"setValue": "updated-by-set"/);
+    assert.doesNotMatch(values.persistedText, /deleteValue/);
+    assert.equal(values.afterClear, 'environment-global');
+    assert.equal(values.readsAfterClear, 4);
+    assert.equal(values.afterReload.globalValue, 'external-refresh');
+    assert.equal(values.readsAfterReload, 5);
+    assert.equal(values.environmentAfterClear, 'external-value');
+});
+
 test('independent application configurations do not inherit omitted settings', t => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cocreate-config-isolation-'));
     const appDirectory = path.join(home, 'apps');
