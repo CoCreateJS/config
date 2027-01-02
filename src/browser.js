@@ -179,6 +179,40 @@ function requestValue(method, value) {
     });
 }
 
+function removeNestedValue(value, path) {
+    const parts = path.split('.');
+    const parent = parts.slice(0, -1).reduce((current, part) => current?.[part], value);
+    if (parent && typeof parent === 'object') delete parent[parts.at(-1)];
+}
+
+function deleteRuntimeConfig(key) {
+    return queueMutation(() => runTransaction('readwrite', store => {
+        const request = store.getAll();
+        request.onsuccess = () => {
+            for (const record of request.result || []) {
+                if (typeof record.key !== 'string') continue;
+                if (record.key === key || record.key.startsWith(`${key}.`)) {
+                    store.delete(record.key);
+                } else if (key.startsWith(`${record.key}.`) && record.value && typeof record.value === 'object' && !Array.isArray(record.value)) {
+                    const value = cloneRecord(record.value);
+                    removeNestedValue(value, key.slice(record.key.length + 1));
+                    store.put({ key: record.key, value });
+                }
+            }
+        };
+        request.onerror = () => {};
+    }));
+}
+
+function cloneRecord(value, seen = new WeakMap()) {
+    if (!value || typeof value !== 'object') return value;
+    if (seen.has(value)) return seen.get(value);
+    const copy = Array.isArray(value) ? [] : {};
+    seen.set(value, copy);
+    for (const key of Object.keys(value)) copy[key] = cloneRecord(value[key], seen);
+    return copy;
+}
+
 /**
  * Renders an interactive fallback HTML modal overlay in the browser
  * to handle real-time configurations or missing setup questions.
@@ -250,7 +284,7 @@ registerAdapter({
 
     setRuntimeConfig: (key, value) => queueMutation(() => runTransaction('readwrite', store => store.put({ key, value }))),
 
-    deleteRuntimeConfig: key => queueMutation(() => runTransaction('readwrite', store => store.delete(key))),
+    deleteRuntimeConfig,
 
     clearRuntimeConfig: () => queueMutation(() => runTransaction('readwrite', store => store.clear())),
 

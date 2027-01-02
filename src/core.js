@@ -127,8 +127,128 @@ function trackRuntimeMutation(key, clear = false) {
 }
 
 const isSetValue = value => value !== undefined && value !== null && value !== '';
+const isPresentValue = value => value !== undefined && value !== null;
+
+function readManualOverride(key) {
+    const storedValue = adapter.getLocalStorageItem(key);
+    if (storedValue === null || storedValue === undefined) return { found: false, value: undefined };
+    if (typeof storedValue !== 'string') return { found: true, value: storedValue };
+    try {
+        const value = JSON.parse(storedValue);
+        return value === null ? { found: false, value: undefined } : { found: true, value };
+    } catch {
+        return { found: true, value: storedValue };
+    }
+}
+
+function isConfigObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+        Object.prototype.toString.call(value) === '[object Object]';
+}
+
+function getLegacyConfig() {
+    if (!adapter.isBrowser) return globalConfigCache;
+    const windowConfig = adapter.getGlobalConfig() || {};
+    return Object.keys(windowConfig).length ? windowConfig : globalConfigCache;
+}
+
+function cloneConfigValue(value, seen = new WeakMap()) {
+    if (!value || typeof value !== 'object') return value;
+    if (typeof structuredClone === 'function') {
+        try {
+            return structuredClone(value);
+        } catch {
+            // Keep a defensive fallback for values that cannot be cloned natively.
+        }
+    }
+    if (seen.has(value)) return seen.get(value);
+    const copy = Array.isArray(value) ? [] : {};
+    seen.set(value, copy);
+    for (const key of Object.keys(value)) copy[key] = cloneConfigValue(value[key], seen);
+    return copy;
+}
+
+function mergeConfigPath(target, path, value) {
+    const parts = path.split('.');
+    if (parts.includes('__proto__')) return;
+    let parent = target;
+    for (const part of parts.slice(0, -1)) {
+        if (!parent[part] || typeof parent[part] !== 'object' || Array.isArray(parent[part])) parent[part] = {};
+        parent = parent[part];
+    }
+    const key = parts.at(-1);
+    if (isConfigObject(value)) {
+        if (!parent[key] || typeof parent[key] !== 'object' || Array.isArray(parent[key])) parent[key] = {};
+        mergeConfigObject(parent[key], value);
+    } else {
+        parent[key] = cloneConfigValue(value);
+    }
+}
+
+function mergeConfigObject(target, source, prefix = '') {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return target;
+    for (const [key, value] of Object.entries(source)) {
+        const path = prefix ? `${prefix}.${key}` : key;
+        if (path === '__proto__' || path.split('.').includes('__proto__') ||
+            path === 'localSocketMessage' || path.startsWith('localSocketMessage.') || value === null || value === undefined) continue;
+        if (isConfigObject(value)) {
+            if (!Object.keys(value).length) mergeConfigPath(target, path, value);
+            else mergeConfigObject(target, value, path);
+        } else {
+            mergeConfigPath(target, path, value);
+        }
+    }
+    return target;
+}
+
+function collectConfigPaths(source, paths = new Set(), prefix = '') {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return paths;
+    for (const [key, value] of Object.entries(source)) {
+        const path = prefix ? `${prefix}.${key}` : key;
+        if (path === '__proto__' || path.split('.').includes('__proto__') ||
+            path === 'localSocketMessage' || path.startsWith('localSocketMessage.')) continue;
+        paths.add(path);
+        if (isConfigObject(value)) collectConfigPaths(value, paths, path);
+    }
+    return paths;
+}
+
+function getEffectiveConfig() {
+    const legacyConfig = getLegacyConfig() || {};
+    const snapshot = {};
+    mergeConfigObject(snapshot, initializedDefaults);
+    mergeConfigObject(snapshot, legacyConfig);
+    mergeConfigObject(snapshot, localConfigCache);
+
+    const knownPaths = new Set();
+    collectConfigPaths(initializedDefaults, knownPaths);
+    collectConfigPaths(legacyConfig, knownPaths);
+    collectConfigPaths(localConfigCache, knownPaths);
+    for (const path of knownPaths) {
+        const override = readManualOverride(path);
+        if (override.found) mergeConfigPath(snapshot, path, override.value);
+    }
+    return snapshot;
+}
 
 function resolveConfigValue(key, includeEnvironment = true) {
+    if (adapter.isBrowser) {
+        if (includeEnvironment) {
+            const manualOverride = readManualOverride(key);
+            if (manualOverride.found) return manualOverride;
+        }
+
+        const runtimeValue = getValueFromObject(localConfigCache, key);
+        if (isPresentValue(runtimeValue)) return { found: true, value: runtimeValue };
+
+        const globalValue = getValueFromObject(getLegacyConfig(), key);
+        if (isPresentValue(globalValue)) return { found: true, value: globalValue };
+
+        const defaultValue = getValueFromObject(initializedDefaults, key);
+        if (isPresentValue(defaultValue)) return { found: true, value: defaultValue };
+        return { found: false, value: undefined };
+    }
+
     const localValue = getValueFromObject(localConfigCache, key);
     if (isSetValue(localValue)) return { found: true, value: localValue };
 
@@ -150,6 +270,30 @@ function resolveConfigValue(key, includeEnvironment = true) {
 }
 
 async function resolvePromptValue(key, includeEnvironment = true) {
+    if (adapter.isBrowser) {
+        let resolved = includeEnvironment ? readManualOverride(key) : { found: false, value: undefined };
+        let source = resolved.found ? 'manual' : undefined;
+        if (!resolved.found) {
+            const runtimeValue = getValueFromObject(localConfigCache, key);
+            if (isPresentValue(runtimeValue)) {
+                resolved = { found: true, value: runtimeValue };
+                source = 'runtime';
+            }
+        }
+        if (!resolved.found) {
+            const globalValue = getValueFromObject(getLegacyConfig(), key);
+            if (isPresentValue(globalValue)) {
+                resolved = { found: true, value: globalValue };
+                source = 'legacy';
+            }
+        }
+        if (!resolved.found) return { found: false, value: undefined };
+        const value = await resolveValue(resolved.value);
+        return isPresentValue(value)
+            ? { found: true, value, source }
+            : { found: false, value: undefined };
+    }
+
     const localValue = getValueFromObject(localConfigCache, key);
     if (isSetValue(localValue)) {
         const value = await resolveValue(localValue);
@@ -177,14 +321,22 @@ async function resolvePromptValue(key, includeEnvironment = true) {
 }
 
 /**
- * Synchronously retrieves a configuration value by key.
- * Resolves project configuration, current global values, then environment values.
+ * Synchronously retrieves a configuration value by key. Browser calls without a
+ * key return a detached snapshot of the complete effective configuration.
  * 
  * @param {string} key - Configuration key name
  * @returns {*} Configuration value, or null if not resolved
  */
 export function get(key) {
+    if (arguments.length === 0 && adapter.isBrowser) return getEffectiveConfig();
     if (!key || typeof key !== 'string') return null;
+    if (adapter.isBrowser) {
+        const effectiveValue = getValueFromObject(getEffectiveConfig(), key);
+        if (effectiveValue !== undefined) return cloneConfigValue(effectiveValue);
+        const manualOverride = readManualOverride(key);
+        if (manualOverride.found) return cloneConfigValue(manualOverride.value);
+        return null;
+    }
     const resolved = resolveConfigValue(key);
     return resolved.found ? resolved.value : null;
 }
@@ -305,9 +457,9 @@ export async function prompt(items, env = true, globalSetting = true, configPath
     let globalConfig = await adapter.getGlobalConfig();
 
     const runtimeConfig = localConfigCache;
-    localConfigCache = localConfig || {};
+    localConfigCache = adapter.isBrowser ? cloneConfigValue(localConfig || {}) : localConfig || {};
     if (adapter.isBrowser) mergeInitializedDefaults(localConfigCache, runtimeConfig);
-    globalConfigCache = globalConfig || {};
+    globalConfigCache = adapter.isBrowser ? cloneConfigValue(globalConfig || {}) : globalConfig || {};
 
     const filterEmptyValues = (obj) => {
         if (!obj || typeof obj !== 'object') return {};
@@ -333,6 +485,7 @@ export async function prompt(items, env = true, globalSetting = true, configPath
         for (let key of Object.keys(targetItems)) {
             let { value, prompt: userPrompt, choices, variable, parse } = targetItems[key] || {};
             let persistValue = false;
+            let manualOverride = false;
 
             const placeholders = key.match(/{{\s*([\w\W]+?)\s*}}/g);
             if (placeholders && placeholders.length) {
@@ -403,6 +556,7 @@ export async function prompt(items, env = true, globalSetting = true, configPath
                     const resolved = await resolvePromptValue(key, env);
                     if (resolved.found) {
                         configData[key] = await resolveValue(resolved.value);
+                        manualOverride = adapter.isBrowser && resolved.source === 'manual';
                     } else if (userPrompt || userPrompt === '') {
                         configData[key] = await adapter.prompt(userPrompt || `${key}: `);
                         persistValue = globalSetting;
@@ -412,7 +566,7 @@ export async function prompt(items, env = true, globalSetting = true, configPath
                 if (configData[key] !== undefined) {
                     // Parse before publishing through the selected persistence scope.
                     if (parse) configData[key] = parse(configData[key]);
-                    if (adapter.isBrowser || persistValue) set(key, configData[key]);
+                    if ((adapter.isBrowser && !manualOverride) || persistValue) set(key, configData[key]);
                     else configMemory[key] = configData[key];
                 }
             }

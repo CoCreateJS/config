@@ -73,14 +73,14 @@ test('browser initialization supplies merged defaults below existing runtime val
         };
         const { default: config } = await import(${JSON.stringify(pathToFileURL(browserPath).href)});
         await config.init({ host: 'wss://compiled-one', plugins: { first: true }, nested: { first: 1 } });
-        assert.equal(config.get('host'), 'wss://compiled-one');
+        assert.equal(config.get('host'), 'window-host');
         config.set('host', 'wss://runtime-override');
         await config.init({ host: 'wss://compiled-two', plugins: { second: true }, nested: { second: 2 }, 'nested.third': 3 });
         assert.equal(config.get('host'), 'wss://runtime-override');
         assert.deepEqual(config.get('plugins'), { first: true, second: true });
         assert.deepEqual(config.get('nested'), { first: 1, second: 2, third: 3 });
         config.clear();
-        assert.equal(config.get('host'), 'wss://compiled-two');
+        assert.equal(config.get('host'), 'window-host');
         assert.deepEqual(config.get('plugins'), { first: true, second: true });
         const prompted = await config.prompt({ host: '' }, true, false);
         assert.equal(prompted.host, 'window-host');

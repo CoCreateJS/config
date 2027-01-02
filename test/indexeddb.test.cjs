@@ -110,12 +110,24 @@ test('browser Config persists native values in system.config and preserves other
             removeItem: key => storageValues.delete(key),
             clear: () => storageValues.clear()
         },
-        CoCreateConfig: { legacy: 'window-value' }
+        CoCreateConfig: {
+            legacy: 'window-value',
+            cache: 'legacy-cache',
+            nested: { legacyValue: true },
+            objectParent: { child: 'legacy-child' }
+        }
     };
 
     try {
         const { default: config } = await import(`../src/browser.js?indexeddb-test=${Date.now()}`);
-        await config.init({ defaults: { enabled: true } });
+        await config.init({
+            defaults: { enabled: true },
+            cache: 'default-cache',
+            fallback: 'default-fallback',
+            empty: '',
+            nested: { child: 'default-child', keep: 'default-keep' },
+            objectParent: { child: 'default-child', keep: 'default-keep' }
+        });
         const system = indexedDB.databases.get('system');
         assert.ok(system, 'initialization creates the system database');
         assert.ok(system.objectStoreNames.contains('config'));
@@ -128,6 +140,43 @@ test('browser Config persists native values in system.config and preserves other
         await config.prompt({}, false, false);
         assert.equal(config.get('legacy'), 'window-value');
         assert.equal(config.get('manual'), 'local-override');
+        assert.equal(config.get('cache'), 'legacy-cache', 'legacy global values override defaults');
+        assert.equal(config.get('empty'), '', 'empty strings are present values');
+
+        assert.strictEqual(config.set('cache', 'runtime-cache'), config);
+        config.set('fallback', 'runtime-fallback');
+        storageValues.set('cache', 'false');
+        assert.equal(config.get('cache'), false, 'manual localStorage overrides runtime and legacy values');
+        assert.equal((await config.prompt({ cache: {} }, true, false)).cache, false);
+        await config.init();
+        assert.equal(system.stores.get('config').records.get('cache').value, 'runtime-cache', 'prompt reads do not copy manual overrides into IndexedDB');
+        config.set('cache', 'runtime-updated');
+        assert.equal(config.get('cache'), false, 'runtime writes do not override manual localStorage');
+        assert.equal(storageValues.get('cache'), 'false');
+        storageValues.set('cache', '0');
+        assert.equal(config.get('cache'), 0);
+        storageValues.set('cache', '""');
+        assert.equal(config.get('cache'), '');
+        storageValues.set('cache', 'manual text');
+        assert.equal(config.get('cache'), 'manual text');
+        storageValues.delete('cache');
+        assert.equal(config.get('cache'), 'runtime-updated', 'removing a manual override restores IndexedDB');
+        storageValues.set('cache', 'manual text');
+        assert.strictEqual(config.delete('cache'), config);
+        assert.equal(config.get('cache'), 'manual text', 'runtime deletion does not remove a manual override');
+        storageValues.delete('cache');
+        assert.equal(config.get('cache'), 'legacy-cache');
+        assert.strictEqual(config.delete('fallback'), config);
+        assert.equal(config.get('fallback'), 'default-fallback', 'deleting a runtime value restores its default');
+
+        config.set('nested.child', 'runtime-child');
+        config.set('objectParent', { child: 'runtime-child', keep: 'runtime-keep' });
+        storageValues.set('nested.keep', '"manual-keep"');
+        assert.equal(config.get('nested.child'), 'runtime-child');
+        assert.equal(config.get('nested.keep'), 'manual-keep');
+        assert.deepEqual(config.get('nested'), {
+            child: 'runtime-child', keep: 'manual-keep', legacyValue: true
+        });
 
         const objectValue = { nested: ['kept', 3] };
         config.set('flag', false);
@@ -138,6 +187,13 @@ test('browser Config persists native values in system.config and preserves other
         config.set('nested.path', 'value');
         config.set('localSocketMessage', 'transient-pointer');
         await config.init();
+
+        storageValues.set('list', '[2,false]');
+        storageValues.set('object', '{"manual":true}');
+        assert.deepEqual(config.get('list'), [2, false]);
+        assert.deepEqual(config.get('object'), { nested: ['kept', 3], manual: true });
+        storageValues.delete('list');
+        storageValues.delete('object');
 
         const records = new Map(system.stores.get('config').records);
         assert.equal(records.get('flag').value, false);
@@ -152,19 +208,35 @@ test('browser Config persists native values in system.config and preserves other
         assert.equal(storageValues.has('flag'), false, 'ordinary Config writes do not use localStorage');
         assert.equal(config.get('flag'), false, 'reads reflect mutations immediately');
 
+        const snapshot = config.get();
+        assert.equal(snapshot.localSocketMessage, undefined);
+        assert.equal(snapshot.manual, undefined, 'unknown localStorage values are omitted from snapshots');
+        assert.equal(snapshot.unrelated, undefined, 'unrelated localStorage values are omitted');
+        snapshot.nested.child = 'snapshot mutation';
+        assert.equal(config.get('nested.child'), 'runtime-child', 'snapshots do not expose mutable internal state');
+        snapshot.object.nested[0] = 'snapshot mutation';
+        assert.equal(config.get('object').nested[0], 'kept');
+
         config.delete('flag');
+        assert.strictEqual(config.remove('nested.child'), config);
+        config.delete('objectParent.child');
         config.set('afterDelete', 'present');
         await config.init();
         assert.equal(system.stores.get('config').records.has('flag'), false);
         assert.equal(system.stores.get('config').records.has('afterDelete'), true);
+        assert.equal(config.get('nested.child'), 'default-child');
+        assert.equal(config.get('objectParent.child'), 'legacy-child');
+        assert.equal(system.stores.get('config').records.get('objectParent').value.child, undefined);
+        assert.equal(config.get('nested.keep'), 'manual-keep');
 
-        config.clear();
+        assert.strictEqual(config.clear(), config);
         await config.init();
         assert.equal(system.stores.get('config').records.size, 0);
         assert.equal(storageValues.get('unrelated'), 'keep-me');
         assert.equal(storageValues.get('manual'), 'local-override');
         assert.equal(storageValues.get('localSocketMessage'), 'transient-pointer');
         assert.equal(config.get('defaults.enabled'), true, 'clear retains initialized defaults');
+        assert.equal(config.get('cache'), 'legacy-cache');
 
         delete globalThis.window;
         config.set('workerValue', 42);
