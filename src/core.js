@@ -8,6 +8,8 @@ import { dotNotationToObject, getValueFromObject } from '@cocreate/utils';
 
 // Global in-memory key-value state store for runtime configuration settings
 let configMemory = {};
+// Compiled application defaults supplied through config.init().
+let initializedDefaults = {};
 // Cache stores for loaded local and global configuration files
 let localConfigCache = {};
 let globalConfigCache = {};
@@ -41,6 +43,40 @@ export function registerAdapter(envAdapter) {
     adapter = { ...adapter, ...envAdapter };
 }
 
+function mergeInitializedDefaults(target, defaults, prefix = '') {
+    for (const [key, value] of Object.entries(defaults)) {
+        const path = prefix ? `${prefix}.${key}` : key;
+
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+            const current = getValueFromObject(target, path);
+            if (!Object.keys(value).length) {
+                if (!current || typeof current !== 'object' || Array.isArray(current)) {
+                    dotNotationToObject({ [path]: {} }, target);
+                }
+            } else {
+                mergeInitializedDefaults(target, value, path);
+            }
+        } else {
+            dotNotationToObject({ [path]: value }, target);
+        }
+    }
+    return target;
+}
+
+/**
+ * Initializes Config with compiled application defaults.
+ * Repeated calls merge values without replacing existing defaults or runtime state.
+ *
+ * @param {Object} [defaults={}] - Application defaults, including nested or dot-notation values.
+ * @returns {Object} Config API for chaining
+ */
+export function init(defaults = {}) {
+    if (defaults && typeof defaults === 'object' && !Array.isArray(defaults)) {
+        mergeInitializedDefaults(initializedDefaults, defaults);
+    }
+    return configAPI;
+}
+
 const isSetValue = value => value !== undefined && value !== null && value !== '';
 
 function resolveConfigValue(key, includeEnvironment = true) {
@@ -57,6 +93,9 @@ function resolveConfigValue(key, includeEnvironment = true) {
             : adapter.getEnv(key);
         if (isSetValue(environmentValue)) return { found: true, value: environmentValue };
     }
+
+    const defaultValue = getValueFromObject(initializedDefaults, key);
+    if (isSetValue(defaultValue)) return { found: true, value: defaultValue };
 
     return { found: false, value: undefined };
 }
@@ -434,6 +473,7 @@ request.delete = del;
 request.remove = del;
 request.has = has;
 request.clear = clear;
+request.init = init;
 request.query = query;
 request.registerAdapter = registerAdapter;
 

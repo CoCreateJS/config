@@ -37,6 +37,20 @@ $ npm i @cocreate/config
 $ yarn install @cocreate/config
 ```
 
+## Browser defaults
+
+Initialize compiled application defaults before reading them. Repeated calls merge
+defaults, and existing configuration or runtime values retain their precedence.
+
+```js
+await Config.init({
+    host: 'wss://app.example.com',
+    plugins: {}
+});
+
+const host = Config.get('host');
+```
+
 ## Server usage
 
 Initialize Config with the composing server and keep the returned API on that
@@ -50,8 +64,9 @@ server.config = await Config.init(server);
 const settings = await server.config.query('service');
 ```
 
-The browser build does not provide `init()` or a server database, so
-`query(type)` returns an empty object there.
+On the server, `Config.init(server)` continues to return an API bound to that
+server context. The browser build has no server database, so `query(type)`
+returns an empty object there.
 
 # Table of Contents
 
