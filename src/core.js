@@ -24,6 +24,11 @@ let adapter = {
     setLocalStorageItem: (key, value) => { },
     removeLocalStorageItem: (key) => { },
     clearLocalStorage: () => { },
+    loadRuntimeConfig: async () => [],
+    setRuntimeConfig: async (key, value) => { },
+    deleteRuntimeConfig: async (key) => { },
+    clearRuntimeConfig: async () => { },
+    flushRuntimeConfig: async () => { },
     getGlobalConfig: () => ({}),
     setGlobalConfig: (config) => { },
     getEnv: (key) => null,
@@ -32,6 +37,12 @@ let adapter = {
     loadConfig: async (filePath) => ({}),
     saveConfig: async (filePath, content) => { }
 };
+
+let browserInitializationPromise;
+let browserInitializationComplete = false;
+let runtimeMutationVersion = 0;
+let runtimeClearVersion = 0;
+const pendingRuntimeMutations = new Map();
 
 /**
  * Registers the environment adapter context.
@@ -74,7 +85,45 @@ export function init(defaults = {}) {
     if (defaults && typeof defaults === 'object' && !Array.isArray(defaults)) {
         mergeInitializedDefaults(initializedDefaults, defaults);
     }
-    return configAPI;
+    if (!adapter.isBrowser) return configAPI;
+    if (browserInitializationComplete) {
+        return adapter.flushRuntimeConfig().then(() => configAPI);
+    }
+    if (browserInitializationPromise) return browserInitializationPromise;
+
+    const startingMutationVersion = runtimeMutationVersion;
+    browserInitializationPromise = (async () => {
+        await adapter.flushRuntimeConfig();
+        const records = await adapter.loadRuntimeConfig();
+        const clearedDuringHydration = runtimeClearVersion > startingMutationVersion;
+
+        if (!clearedDuringHydration) {
+            for (const record of records) {
+                if (!record || typeof record.key !== 'string') continue;
+                const changedAfterStart = (pendingRuntimeMutations.get(record.key) || 0) > startingMutationVersion;
+                if (!changedAfterStart) {
+                    dotNotationToObject({ [record.key]: record.value }, localConfigCache);
+                }
+            }
+        }
+
+        await adapter.flushRuntimeConfig();
+        browserInitializationComplete = true;
+        pendingRuntimeMutations.clear();
+        return configAPI;
+    })().catch((error) => {
+        browserInitializationPromise = undefined;
+        browserInitializationComplete = false;
+        throw error;
+    });
+
+    return browserInitializationPromise;
+}
+
+function trackRuntimeMutation(key, clear = false) {
+    const version = ++runtimeMutationVersion;
+    if (clear) runtimeClearVersion = version;
+    else if (!browserInitializationComplete) pendingRuntimeMutations.set(key, version);
 }
 
 const isSetValue = value => value !== undefined && value !== null && value !== '';
@@ -149,7 +198,13 @@ export function get(key) {
  */
 export function set(key, value) {
     if (adapter.isBrowser) {
-        adapter.setLocalStorageItem(key, value);
+        dotNotationToObject({ [key]: value }, localConfigCache);
+        trackRuntimeMutation(key);
+        // Socket uses this transient pointer to notify other tabs through the
+        // browser storage event. Keep that compatibility signal out of Config's
+        // normal persistence path.
+        if (key === 'localSocketMessage') adapter.setLocalStorageItem(key, value);
+        else adapter.setRuntimeConfig(key, value);
     } else {
         const globalConfig = adapter.getGlobalConfig() || {};
         const updatedGlobalConfig = dotNotationToObject({ [key]: value }, globalConfig);
@@ -166,12 +221,18 @@ export function set(key, value) {
  * @returns {Object} API context for method chaining
  */
 export function del(key) {
-    delete localConfigCache[key];
-    delete globalConfigCache[key];
-
     if (adapter.isBrowser) {
-        adapter.removeLocalStorageItem(key);
+        const parts = key.split('.');
+        const parent = parts.slice(0, -1).reduce((value, part) => value?.[part], localConfigCache);
+        if (parent && typeof parent === 'object') delete parent[parts.at(-1)];
+        const globalParts = key.split('.');
+        const globalParent = globalParts.slice(0, -1).reduce((value, part) => value?.[part], globalConfigCache);
+        if (globalParent && typeof globalParent === 'object') delete globalParent[globalParts.at(-1)];
+        trackRuntimeMutation(key);
+        adapter.deleteRuntimeConfig(key);
     } else {
+        delete localConfigCache[key];
+        delete globalConfigCache[key];
         const globalConfig = adapter.getGlobalConfig() || {};
         const parts = key.split('.');
         const parent = parts.slice(0, -1).reduce((value, part) => value?.[part], globalConfig);
@@ -205,7 +266,9 @@ export function clear() {
     localConfigCache = {};
     globalConfigCache = {};
     if (adapter.isBrowser) {
-        adapter.clearLocalStorage();
+        trackRuntimeMutation('', true);
+        pendingRuntimeMutations.clear();
+        adapter.clearRuntimeConfig();
     }
     return configAPI;
 }
@@ -241,7 +304,9 @@ export async function prompt(items, env = true, globalSetting = true, configPath
     let localConfig = await adapter.loadConfig(configPath);
     let globalConfig = await adapter.getGlobalConfig();
 
+    const runtimeConfig = localConfigCache;
     localConfigCache = localConfig || {};
+    if (adapter.isBrowser) mergeInitializedDefaults(localConfigCache, runtimeConfig);
     globalConfigCache = globalConfig || {};
 
     const filterEmptyValues = (obj) => {

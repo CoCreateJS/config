@@ -24,6 +24,161 @@ try {
     // Storage may be unavailable in restricted browser contexts.
 }
 
+const databaseName = 'system';
+const storeName = 'config';
+let databasePromise;
+let mutationQueue = Promise.resolve();
+const persistenceErrors = [];
+
+function containsStore(database, name) {
+    return database.objectStoreNames.contains(name);
+}
+
+function openDatabaseRequest(version) {
+    const indexedDB = globalThis.indexedDB;
+    if (!indexedDB) return Promise.reject(new Error('IndexedDB is unavailable in this environment.'));
+
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const request = version === undefined
+            ? indexedDB.open(databaseName)
+            : indexedDB.open(databaseName, version);
+        const blockedTimer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            reject(new Error(`Timed out waiting to open IndexedDB database "${databaseName}".`));
+        }, 3000);
+
+        request.onupgradeneeded = () => {
+            const database = request.result;
+            if (!containsStore(database, storeName)) database.createObjectStore(storeName, { keyPath: 'key' });
+        };
+        request.onblocked = () => {
+            // Existing contexts can temporarily block a schema upgrade. The
+            // timeout above prevents initialization from waiting indefinitely.
+        };
+        request.onerror = () => {
+            clearTimeout(blockedTimer);
+            if (settled) return;
+            settled = true;
+            reject(request.error || new Error(`Unable to open IndexedDB database "${databaseName}".`));
+        };
+        request.onsuccess = () => {
+            clearTimeout(blockedTimer);
+            const database = request.result;
+            if (settled) {
+                database.close();
+                return;
+            }
+            settled = true;
+            resolve(database);
+        };
+    });
+}
+
+async function openDatabase() {
+    let lastError;
+    for (let attempt = 0; attempt < 4; attempt++) {
+        const database = await openDatabaseRequest();
+        if (containsStore(database, storeName)) {
+            const transaction = database.transaction(storeName, 'readonly');
+            const keyPath = transaction.objectStore(storeName).keyPath;
+            if (keyPath !== 'key') {
+                database.close();
+                throw new Error(`IndexedDB "${databaseName}.${storeName}" has incompatible keyPath "${keyPath}"; expected "key".`);
+            }
+            database.onversionchange = () => {
+                database.close();
+                databasePromise = undefined;
+            };
+            return database;
+        }
+
+        const nextVersion = database.version + 1;
+        database.close();
+        try {
+            const upgraded = await openDatabaseRequest(nextVersion);
+            if (containsStore(upgraded, storeName)) {
+                const keyPath = upgraded.transaction(storeName, 'readonly').objectStore(storeName).keyPath;
+                if (keyPath !== 'key') {
+                    upgraded.close();
+                    throw new Error(`IndexedDB "${databaseName}.${storeName}" has incompatible keyPath "${keyPath}"; expected "key".`);
+                }
+                upgraded.onversionchange = () => {
+                    upgraded.close();
+                    databasePromise = undefined;
+                };
+                return upgraded;
+            }
+            upgraded.close();
+            lastError = new Error(`IndexedDB store "${storeName}" was not created.`);
+        } catch (error) {
+            if (!['VersionError', 'AbortError'].includes(error?.name)) throw error;
+            lastError = error;
+        }
+    }
+    throw lastError || new Error(`Unable to initialize IndexedDB store "${storeName}".`);
+}
+
+function getDatabase() {
+    if (!databasePromise) databasePromise = openDatabase().catch((error) => {
+        databasePromise = undefined;
+        throw error;
+    });
+    return databasePromise;
+}
+
+function runTransaction(mode, operation) {
+    return getDatabase().then(database => new Promise((resolve, reject) => {
+        let result;
+        let requestError;
+        let transaction;
+        try {
+            transaction = database.transaction(storeName, mode);
+            result = operation(transaction.objectStore(storeName), value => { result = value; });
+        } catch (error) {
+            reject(error);
+            return;
+        }
+        transaction.oncomplete = () => resolve(result);
+        transaction.onerror = () => {
+            requestError = transaction.error;
+            reject(requestError || new Error('IndexedDB transaction failed.'));
+        };
+        transaction.onabort = () => reject(transaction.error || requestError || new Error('IndexedDB transaction was aborted.'));
+    }));
+}
+
+function queueMutation(operation) {
+    mutationQueue = mutationQueue.then(operation).catch((error) => {
+        persistenceErrors.push(error);
+        console.error('[@cocreate/config] IndexedDB persistence failed:', error);
+    });
+    return mutationQueue;
+}
+
+async function flushRuntimeConfig() {
+    let pendingQueue;
+    do {
+        pendingQueue = mutationQueue;
+        await pendingQueue;
+    } while (pendingQueue !== mutationQueue);
+    if (!persistenceErrors.length) return;
+    const errors = persistenceErrors.splice(0, persistenceErrors.length);
+    if (errors.length === 1) throw errors[0];
+    throw new AggregateError(errors, 'One or more Config IndexedDB mutations failed.');
+}
+
+function requestValue(method, value) {
+    return runTransaction('readonly', (objectStore, setResult) => {
+        const request = value === undefined
+            ? objectStore[method]()
+            : objectStore[method](value);
+        request.onsuccess = () => setResult(request.result);
+        request.onerror = () => {};
+    });
+}
+
 /**
  * Renders an interactive fallback HTML modal overlay in the browser
  * to handle real-time configurations or missing setup questions.
@@ -90,6 +245,16 @@ registerAdapter({
             nativeLocalStorage.clear();
         }
     },
+
+    loadRuntimeConfig: () => requestValue('getAll'),
+
+    setRuntimeConfig: (key, value) => queueMutation(() => runTransaction('readwrite', store => store.put({ key, value }))),
+
+    deleteRuntimeConfig: key => queueMutation(() => runTransaction('readwrite', store => store.delete(key))),
+
+    clearRuntimeConfig: () => queueMutation(() => runTransaction('readwrite', store => store.clear())),
+
+    flushRuntimeConfig,
 
     getGlobalConfig: () => {
         return (typeof window !== 'undefined' && window.CoCreateConfig) || {};

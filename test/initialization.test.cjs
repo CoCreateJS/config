@@ -28,6 +28,49 @@ test('browser initialization supplies merged defaults below existing runtime val
             },
             CoCreateConfig: { host: 'window-host', legacy: true }
         };
+        const stores = new Map();
+        const database = {
+            version: 1,
+            objectStoreNames: { contains: name => stores.has(name) },
+            createObjectStore(name, options = {}) {
+                const store = { keyPath: options.keyPath, records: new Map() };
+                stores.set(name, store);
+                return store;
+            },
+            close() {},
+            transaction(name) {
+                const store = stores.get(name);
+                const transaction = {};
+                transaction.objectStore = () => ({
+                    keyPath: store.keyPath,
+                    getAll: () => request(() => [...store.records.values()], transaction),
+                    put: record => request(() => { store.records.set(record.key, structuredClone(record)); return record.key; }, transaction),
+                    delete: key => request(() => store.records.delete(key), transaction),
+                    clear: () => request(() => store.records.clear(), transaction)
+                });
+                return transaction;
+            }
+        };
+        function request(operation, transaction) {
+            const result = {};
+            setTimeout(() => {
+                result.result = operation();
+                result.onsuccess?.();
+                setTimeout(() => transaction.oncomplete?.(), 0);
+            }, 0);
+            return result;
+        }
+        globalThis.indexedDB = {
+            open() {
+                const result = {};
+                setTimeout(() => {
+                    result.result = database;
+                    if (!stores.has('config')) result.onupgradeneeded?.();
+                    result.onsuccess?.();
+                }, 0);
+                return result;
+            }
+        };
         const { default: config } = await import(${JSON.stringify(pathToFileURL(browserPath).href)});
         await config.init({ host: 'wss://compiled-one', plugins: { first: true }, nested: { first: 1 } });
         assert.equal(config.get('host'), 'wss://compiled-one');
