@@ -6,8 +6,6 @@
 
 import { dotNotationToObject, getValueFromObject } from '@cocreate/utils';
 
-// Global in-memory key-value state store for runtime configuration settings
-let configMemory = {};
 // Compiled application defaults supplied through config.init().
 let initializedDefaults = {};
 // Cache stores for loaded local and global configuration files
@@ -24,7 +22,7 @@ let adapter = {
     setLocalStorageItem: (key, value) => { },
     removeLocalStorageItem: (key) => { },
     clearLocalStorage: () => { },
-    loadRuntimeConfig: async () => [],
+    loadRuntimeConfig: async () => ({}),
     setRuntimeConfig: async (key, value) => { },
     deleteRuntimeConfig: async (key) => { },
     clearRuntimeConfig: async () => { },
@@ -52,6 +50,27 @@ const pendingRuntimeMutations = new Map();
  */
 export function registerAdapter(envAdapter) {
     adapter = { ...adapter, ...envAdapter };
+}
+
+function mergeHydratedRuntime(target, runtimeConfig, startingVersion) {
+    const changedSinceStart = path => [...pendingRuntimeMutations].some(([changedPath, version]) => {
+        if (version <= startingVersion) return false;
+        const changed = changedPath.replace(/\[(\d+)\]/g, '.$1');
+        const hydrated = path.replace(/\[(\d+)\]/g, '.$1');
+        return changed === hydrated || changed.startsWith(`${hydrated}.`) || hydrated.startsWith(`${changed}.`);
+    });
+    const merge = (value, prefix = '') => {
+        for (const [key, child] of Object.entries(value)) {
+            const path = prefix ? `${prefix}.${key}` : key;
+            if (changedSinceStart(path)) continue;
+            if (child && typeof child === 'object' && !Array.isArray(child) && Object.keys(child).length) {
+                merge(child, path);
+            } else {
+                dotNotationToObject({ [path]: child }, target);
+            }
+        }
+    };
+    merge(runtimeConfig);
 }
 
 function mergeInitializedDefaults(target, defaults, prefix = '') {
@@ -94,16 +113,12 @@ export function init(defaults = {}) {
     const startingMutationVersion = runtimeMutationVersion;
     browserInitializationPromise = (async () => {
         await adapter.flushRuntimeConfig();
-        const records = await adapter.loadRuntimeConfig();
+        const runtimeConfig = await adapter.loadRuntimeConfig();
         const clearedDuringHydration = runtimeClearVersion > startingMutationVersion;
 
         if (!clearedDuringHydration) {
-            for (const record of records) {
-                if (!record || typeof record.key !== 'string') continue;
-                const changedAfterStart = (pendingRuntimeMutations.get(record.key) || 0) > startingMutationVersion;
-                if (!changedAfterStart) {
-                    dotNotationToObject({ [record.key]: record.value }, localConfigCache);
-                }
+            if (runtimeConfig && typeof runtimeConfig === 'object' && !Array.isArray(runtimeConfig)) {
+                mergeHydratedRuntime(localConfigCache, runtimeConfig, startingMutationVersion);
             }
         }
 
@@ -284,7 +299,7 @@ function applySourcePath(current, sourceObject, path, source) {
     const exact = readSourcePath(sourceObject, path);
     if (exact.found) current = mergeResolvedValue(current, exact.value, source);
 
-    if (source !== 'legacy' || !isConfigObject(current.value)) return current;
+    if (source !== 'legacy') return current;
     const dottedPrefix = `${path}.`;
     for (const sourceKey of Object.keys(sourceObject || {})) {
         if (!sourceKey.startsWith(dottedPrefix)) continue;
@@ -406,6 +421,11 @@ function resolveBrowserScalarPath(path, includeDefaults, includeManual) {
         if (exact !== missingConfigValue) {
             if (isConfigObject(exact)) return undefined;
             resolved = { found: true, value: exact, source: name };
+        } else if (!path.includes('.') && name === 'legacy' &&
+            getValueFromObject(localConfigCache, path) === undefined &&
+            getValueFromObject(initializedDefaults, path) === undefined &&
+            Object.keys(source).some(key => key.startsWith(`${path}.`))) {
+            return undefined;
         }
     }
 
@@ -585,7 +605,6 @@ export function has(key) {
  * @returns {Object} API context for method chaining
  */
 export function clear() {
-    configMemory = {};
     localConfigCache = {};
     globalConfigCache = {};
     if (adapter.isBrowser) {
@@ -714,7 +733,6 @@ export async function prompt(items, env = true, globalSetting = true, configPath
                     Object.keys(variableValue).length
                 ) {
                     configData[key] = variableValue;
-                    configMemory[key] = variableValue;
                     variables[`{{${variable}}}`] = Object.keys(variableValue)[0];
                 } else {
                     variables[`{{${variable}}}`] = value || await adapter.prompt(userPrompt || `${variable}: `);
@@ -738,7 +756,6 @@ export async function prompt(items, env = true, globalSetting = true, configPath
                     // Parse before publishing through the selected persistence scope.
                     if (parse) configData[key] = parse(configData[key]);
                     if ((adapter.isBrowser && !manualOverride) || persistValue) set(key, configData[key]);
-                    else configMemory[key] = configData[key];
                 }
             }
         }

@@ -16,6 +16,7 @@
  ********************************************************************************/
 
 import { configAPI, registerAdapter } from './core.js';
+import { dotNotationToObject, getValueFromObject } from '@cocreate/utils';
 
 let nativeLocalStorage = null;
 try {
@@ -49,9 +50,40 @@ function openDatabaseRequest(version) {
             reject(new Error(`Timed out waiting to open IndexedDB database "${databaseName}".`));
         }, 3000);
 
+        let upgradeError;
         request.onupgradeneeded = () => {
             const database = request.result;
-            if (!containsStore(database, storeName)) database.createObjectStore(storeName, { keyPath: 'key' });
+            if (!containsStore(database, storeName)) {
+                database.createObjectStore(storeName);
+                return;
+            }
+
+            const transaction = request.transaction;
+            const legacyStore = transaction.objectStore(storeName);
+            if (legacyStore.keyPath === null && !legacyStore.autoIncrement) return;
+            if (legacyStore.keyPath !== 'key' || legacyStore.autoIncrement) {
+                upgradeError = new Error(`IndexedDB "${databaseName}.${storeName}" has an unsupported schema.`);
+                transaction.abort();
+                return;
+            }
+
+            const records = legacyStore.getAll();
+            records.onsuccess = () => {
+                try {
+                    const runtimeConfig = {};
+                    for (const record of records.result || []) {
+                        if (typeof record?.key !== 'string' ||
+                            record.key === 'localSocketMessage' || record.key.startsWith('localSocketMessage.') ||
+                            record.key.split('.').includes('__proto__')) continue;
+                        dotNotationToObject({ [record.key]: record.value }, runtimeConfig);
+                    }
+                    database.deleteObjectStore(storeName);
+                    database.createObjectStore(storeName).put(runtimeConfig, 'config');
+                } catch (error) {
+                    upgradeError = error;
+                    transaction.abort();
+                }
+            };
         };
         request.onblocked = () => {
             // Existing contexts can temporarily block a schema upgrade. The
@@ -61,7 +93,7 @@ function openDatabaseRequest(version) {
             clearTimeout(blockedTimer);
             if (settled) return;
             settled = true;
-            reject(request.error || new Error(`Unable to open IndexedDB database "${databaseName}".`));
+            reject(upgradeError || request.error || new Error(`Unable to open IndexedDB database "${databaseName}".`));
         };
         request.onsuccess = () => {
             clearTimeout(blockedTimer);
@@ -81,17 +113,18 @@ async function openDatabase() {
     for (let attempt = 0; attempt < 4; attempt++) {
         const database = await openDatabaseRequest();
         if (containsStore(database, storeName)) {
-            const transaction = database.transaction(storeName, 'readonly');
-            const keyPath = transaction.objectStore(storeName).keyPath;
-            if (keyPath !== 'key') {
-                database.close();
-                throw new Error(`IndexedDB "${databaseName}.${storeName}" has incompatible keyPath "${keyPath}"; expected "key".`);
+            const store = database.transaction(storeName, 'readonly').objectStore(storeName);
+            if (store.keyPath === null && !store.autoIncrement) {
+                database.onversionchange = () => {
+                    database.close();
+                    databasePromise = undefined;
+                };
+                return database;
             }
-            database.onversionchange = () => {
+            if (store.keyPath !== 'key' || store.autoIncrement) {
                 database.close();
-                databasePromise = undefined;
-            };
-            return database;
+                throw new Error(`IndexedDB "${databaseName}.${storeName}" has an incompatible configuration store schema.`);
+            }
         }
 
         const nextVersion = database.version + 1;
@@ -99,16 +132,16 @@ async function openDatabase() {
         try {
             const upgraded = await openDatabaseRequest(nextVersion);
             if (containsStore(upgraded, storeName)) {
-                const keyPath = upgraded.transaction(storeName, 'readonly').objectStore(storeName).keyPath;
-                if (keyPath !== 'key') {
-                    upgraded.close();
-                    throw new Error(`IndexedDB "${databaseName}.${storeName}" has incompatible keyPath "${keyPath}"; expected "key".`);
+                const store = upgraded.transaction(storeName, 'readonly').objectStore(storeName);
+                if (store.keyPath === null && !store.autoIncrement) {
+                    upgraded.onversionchange = () => {
+                        upgraded.close();
+                        databasePromise = undefined;
+                    };
+                    return upgraded;
                 }
-                upgraded.onversionchange = () => {
-                    upgraded.close();
-                    databasePromise = undefined;
-                };
-                return upgraded;
+                upgraded.close();
+                throw new Error(`IndexedDB "${databaseName}.${storeName}" has an incompatible configuration store schema.`);
             }
             upgraded.close();
             lastError = new Error(`IndexedDB store "${storeName}" was not created.`);
@@ -169,48 +202,32 @@ async function flushRuntimeConfig() {
     throw new AggregateError(errors, 'One or more Config IndexedDB mutations failed.');
 }
 
-function requestValue(method, value) {
+function loadRuntimeConfig() {
     return runTransaction('readonly', (objectStore, setResult) => {
-        const request = value === undefined
-            ? objectStore[method]()
-            : objectStore[method](value);
+        const request = objectStore.get('config');
         request.onsuccess = () => setResult(request.result);
         request.onerror = () => {};
-    });
+    }).then(value => value && typeof value === 'object' && !Array.isArray(value) ? value : {});
 }
 
-function removeNestedValue(value, path) {
-    const parts = path.split('.');
-    const parent = parts.slice(0, -1).reduce((current, part) => current?.[part], value);
-    if (parent && typeof parent === 'object') delete parent[parts.at(-1)];
-}
-
-function deleteRuntimeConfig(key) {
+function updateRuntimeConfig(key, value) {
     return queueMutation(() => runTransaction('readwrite', store => {
-        const request = store.getAll();
+        const request = store.get('config');
         request.onsuccess = () => {
-            for (const record of request.result || []) {
-                if (typeof record.key !== 'string') continue;
-                if (record.key === key || record.key.startsWith(`${key}.`)) {
-                    store.delete(record.key);
-                } else if (key.startsWith(`${record.key}.`) && record.value && typeof record.value === 'object' && !Array.isArray(record.value)) {
-                    const value = cloneRecord(record.value);
-                    removeNestedValue(value, key.slice(record.key.length + 1));
-                    store.put({ key: record.key, value });
-                }
+            const runtimeConfig = request.result && typeof request.result === 'object' && !Array.isArray(request.result)
+                ? request.result
+                : {};
+            if (value !== undefined || getValueFromObject(runtimeConfig, key) !== undefined) {
+                dotNotationToObject({ [key]: value }, runtimeConfig);
             }
+            store.put(runtimeConfig, 'config');
         };
         request.onerror = () => {};
     }));
 }
 
-function cloneRecord(value, seen = new WeakMap()) {
-    if (!value || typeof value !== 'object') return value;
-    if (seen.has(value)) return seen.get(value);
-    const copy = Array.isArray(value) ? [] : {};
-    seen.set(value, copy);
-    for (const key of Object.keys(value)) copy[key] = cloneRecord(value[key], seen);
-    return copy;
+function clearRuntimeConfig() {
+    return queueMutation(() => runTransaction('readwrite', store => store.delete('config')));
 }
 
 /**
@@ -280,13 +297,13 @@ registerAdapter({
         }
     },
 
-    loadRuntimeConfig: () => requestValue('getAll'),
+    loadRuntimeConfig,
 
-    setRuntimeConfig: (key, value) => queueMutation(() => runTransaction('readwrite', store => store.put({ key, value }))),
+    setRuntimeConfig: updateRuntimeConfig,
 
-    deleteRuntimeConfig,
+    deleteRuntimeConfig: key => updateRuntimeConfig(key, undefined),
 
-    clearRuntimeConfig: () => queueMutation(() => runTransaction('readwrite', store => store.clear())),
+    clearRuntimeConfig,
 
     flushRuntimeConfig,
 

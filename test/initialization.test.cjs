@@ -33,7 +33,7 @@ test('browser initialization supplies merged defaults below existing runtime val
             version: 1,
             objectStoreNames: { contains: name => stores.has(name) },
             createObjectStore(name, options = {}) {
-                const store = { keyPath: options.keyPath, records: new Map() };
+                const store = { keyPath: options.keyPath ?? null, records: new Map() };
                 stores.set(name, store);
                 return store;
             },
@@ -43,8 +43,9 @@ test('browser initialization supplies merged defaults below existing runtime val
                 const transaction = {};
                 transaction.objectStore = () => ({
                     keyPath: store.keyPath,
+                    get: key => request(() => structuredClone(store.records.get(key)), transaction),
                     getAll: () => request(() => [...store.records.values()], transaction),
-                    put: record => request(() => { store.records.set(record.key, structuredClone(record)); return record.key; }, transaction),
+                    put: (value, key) => request(() => { store.records.set(key, structuredClone(value)); return key; }, transaction),
                     delete: key => request(() => store.records.delete(key), transaction),
                     clear: () => request(() => store.records.clear(), transaction)
                 });

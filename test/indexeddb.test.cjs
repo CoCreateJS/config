@@ -1,6 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 class FakeRequest {}
 
@@ -14,41 +17,78 @@ function createIndexedDB() {
             this.version = version;
             this.stores = new Map();
             this.objectStoreNames = makeNames(this.stores);
+            this.writeTail = Promise.resolve();
         }
         createObjectStore(name, options = {}) {
-            const store = { keyPath: options.keyPath, records: new Map() };
+            const store = { keyPath: options.keyPath ?? null, autoIncrement: Boolean(options.autoIncrement), records: new Map() };
             this.stores.set(name, store);
-            return store;
+            return this.storeAPI(store, this.upgradeTransaction || null);
         }
-        transaction(name) {
-            const transaction = { error: null };
+        deleteObjectStore(name) { this.stores.delete(name); }
+        storeAPI(store, transaction) {
+            return {
+                keyPath: store.keyPath,
+                autoIncrement: store.autoIncrement,
+                records: store.records,
+                get: key => this.request(transaction, () => structuredClone(store.records.get(key))),
+                getAll: () => this.request(transaction, () => [...store.records.values()].map(value => structuredClone(value))),
+                put: (value, key) => this.request(transaction, () => {
+                    const recordKey = store.keyPath === null ? key : value?.[store.keyPath];
+                    if (recordKey === undefined) throw new Error('Invalid key');
+                    store.records.set(recordKey, structuredClone(value));
+                    return recordKey;
+                }),
+                delete: key => this.request(transaction, () => store.records.delete(key)),
+                clear: () => this.request(transaction, () => store.records.clear())
+            };
+        }
+        transaction(name, mode = 'readonly') {
             const store = this.stores.get(name);
             if (!store) throw new Error(`Missing store ${name}`);
-            transaction.objectStore = () => ({
-                keyPath: store.keyPath,
-                getAll: () => this.#request(transaction, () => [...store.records.values()]),
-                put: value => this.#request(transaction, () => {
-                    if (typeof value?.[store.keyPath] !== 'string') throw new Error('Invalid key');
-                    store.records.set(value[store.keyPath], structuredClone(value));
-                    return value[store.keyPath];
-                }),
-                delete: key => this.#request(transaction, () => store.records.delete(key)),
-                clear: () => this.#request(transaction, () => store.records.clear())
-            });
+            let release;
+            const previous = mode === 'readwrite' ? this.writeTail : Promise.resolve();
+            const completion = mode === 'readwrite' ? new Promise(resolve => { release = resolve; }) : null;
+            if (completion) this.writeTail = previous.then(() => completion);
+            const transaction = { error: null, pending: 0, ready: previous, release, completeQueued: false };
+            transaction.objectStore = requestedName => {
+                if (requestedName !== name) throw new Error(`Missing store ${requestedName}`);
+                return this.storeAPI(store, transaction);
+            };
+            transaction.abort = () => {
+                transaction.error = new Error('Transaction aborted');
+                transaction.onabort?.();
+                transaction.release?.();
+            };
             return transaction;
         }
-        #request(transaction, operation) {
+        request(transaction, operation) {
             const request = new FakeRequest();
-            setTimeout(() => {
+            if (!transaction) {
+                setTimeout(() => { request.result = operation(); request.onsuccess?.(); }, 0);
+                return request;
+            }
+            transaction.pending++;
+            setTimeout(async () => {
+                await transaction.ready;
                 try {
                     request.result = operation();
                     request.onsuccess?.();
-                    setTimeout(() => transaction.oncomplete?.(), 0);
                 } catch (error) {
                     request.error = error;
                     transaction.error = error;
                     request.onerror?.();
                     transaction.onabort?.();
+                    transaction.release?.();
+                    return;
+                }
+                transaction.pending--;
+                if (!transaction.pending && !transaction.completeQueued) {
+                    transaction.completeQueued = true;
+                    setTimeout(async () => {
+                        await transaction.ready;
+                        transaction.oncomplete?.();
+                        transaction.release?.();
+                    }, 0);
                 }
             }, 0);
             return request;
@@ -67,25 +107,48 @@ function createIndexedDB() {
                     request.onerror?.();
                     return;
                 }
+                const upgrading = !database || (version !== undefined && version > database.version);
                 if (!database) {
                     database = new FakeDatabase(name, version || 1);
                     databases.set(name, database);
-                    request.result = database;
-                    request.transaction = {};
-                    request.onupgradeneeded?.();
-                } else if (version !== undefined && version > database.version) {
-                    database.version = version;
-                    request.result = database;
-                    request.transaction = {};
-                    request.onupgradeneeded?.();
-                } else {
-                    request.result = database;
-                }
-                request.onsuccess?.();
+                } else if (upgrading) database.version = version;
+                request.result = database;
+                if (!upgrading) { request.onsuccess?.(); return; }
+
+                const transaction = {
+                    error: null, pending: 0, ready: Promise.resolve(), completeQueued: false,
+                    objectStore: storeName => {
+                        const store = database.stores.get(storeName);
+                        if (!store) throw new Error(`Missing store ${storeName}`);
+                        return database.storeAPI(store, transaction);
+                    },
+                    abort() { transaction.error = new Error('Transaction aborted'); }
+                };
+                database.upgradeTransaction = transaction;
+                request.transaction = transaction;
+                request.onupgradeneeded?.();
+                const finish = () => {
+                    if (transaction.pending) { setTimeout(finish, 0); return; }
+                    database.upgradeTransaction = null;
+                    request.onsuccess?.();
+                };
+                setTimeout(finish, 0);
             }, 0);
             return request;
         }
     };
+}
+
+async function importIsolatedBrowser(label) {
+    const utilsUrl = pathToFileURL(path.resolve(__dirname, '../../utils/src/browser.js')).href;
+    const coreSource = readFileSync(path.resolve(__dirname, '../src/core.js'), 'utf8')
+        .replaceAll("from '@cocreate/utils'", `from '${utilsUrl}'`);
+    const coreUrl = `data:text/javascript;base64,${Buffer.from(coreSource).toString('base64')}`;
+    const browserSource = readFileSync(path.resolve(__dirname, '../src/browser.js'), 'utf8')
+        .replaceAll("from './core.js'", `from '${coreUrl}'`)
+        .replaceAll("from '@cocreate/utils'", `from '${utilsUrl}'`);
+    const browserUrl = `data:text/javascript;base64,${Buffer.from(browserSource).toString('base64')}#${label}`;
+    return import(browserUrl);
 }
 
 test('browser Config persists native values in system.config and preserves other browser data', async () => {
@@ -114,7 +177,8 @@ test('browser Config persists native values in system.config and preserves other
             legacy: 'window-value',
             cache: 'legacy-cache',
             nested: { legacyValue: true },
-            objectParent: { child: 'legacy-child' }
+            objectParent: { child: 'legacy-child' },
+            'socket.frameSize': 512
         }
     };
 
@@ -133,7 +197,7 @@ test('browser Config persists native values in system.config and preserves other
         assert.ok(system.objectStoreNames.contains('config'));
         assert.ok(system.objectStoreNames.contains('state'));
         assert.ok(system.objectStoreNames.contains('localSocketMessages'));
-        assert.equal(system.stores.get('config').keyPath, 'key');
+        assert.equal(system.stores.get('config').keyPath, null);
         assert.equal(system.stores.get('state').records.get('state-1').value, 'preserved');
         assert.equal(system.stores.get('localSocketMessages').records.get('message-1').message, 'preserved');
         assert.equal(config.get('defaults.enabled'), true);
@@ -142,6 +206,8 @@ test('browser Config persists native values in system.config and preserves other
         assert.equal(config.get('manual'), 'local-override');
         assert.equal(config.get('cache'), 'legacy-cache', 'legacy global values override defaults');
         assert.equal(config.get('empty'), '', 'empty strings are present values');
+        assert.deepEqual(config.get('socket'), { frameSize: 512 }, 'flattened legacy keys resolve as their nested parent');
+        assert.equal(config.get().socket.frameSize, 512, 'flattened legacy keys match complete snapshots');
 
         assert.strictEqual(config.set('cache', 'runtime-cache'), config);
         config.set('fallback', 'runtime-fallback');
@@ -149,7 +215,7 @@ test('browser Config persists native values in system.config and preserves other
         assert.equal(config.get('cache'), false, 'manual localStorage overrides runtime and legacy values');
         assert.equal((await config.prompt({ cache: {} }, true, false)).cache, false);
         await config.init();
-        assert.equal(system.stores.get('config').records.get('cache').value, 'runtime-cache', 'prompt reads do not copy manual overrides into IndexedDB');
+        assert.equal(system.stores.get('config').records.get('config').cache, 'runtime-cache', 'prompt reads do not copy manual overrides into IndexedDB');
         config.set('cache', 'runtime-updated');
         assert.equal(config.get('cache'), false, 'runtime writes do not override manual localStorage');
         assert.equal(storageValues.get('cache'), 'false');
@@ -226,15 +292,15 @@ test('browser Config persists native values in system.config and preserves other
         storageValues.delete('list');
         storageValues.delete('object');
 
-        const records = new Map(system.stores.get('config').records);
-        assert.equal(records.get('flag').value, false);
-        assert.equal(records.get('count').value, 0);
-        assert.equal(records.get('text').value, 'native string');
-        assert.deepEqual(records.get('list').value, [1, false]);
-        assert.deepEqual(records.get('object').value, objectValue);
-        assert.equal(records.get('nested.path').value, 'value');
-        assert.equal(records.has('defaults.enabled'), false, 'initialized defaults are not persisted');
-        assert.equal(records.has('localSocketMessage'), false, 'the Socket storage-event pointer stays transient');
+        const records = system.stores.get('config').records.get('config');
+        assert.equal(records.flag, false);
+        assert.equal(records.count, 0);
+        assert.equal(records.text, 'native string');
+        assert.deepEqual(records.list, [1, false]);
+        assert.deepEqual(records.object, objectValue);
+        assert.equal(records.nested.path, 'value');
+        assert.equal(records.defaults, undefined, 'initialized defaults are not persisted');
+        assert.equal(records.localSocketMessage, undefined, 'the Socket storage-event pointer stays transient');
         assert.equal(storageValues.get('localSocketMessage'), 'transient-pointer');
         assert.equal(storageValues.has('flag'), false, 'ordinary Config writes do not use localStorage');
         assert.equal(config.get('flag'), false, 'reads reflect mutations immediately');
@@ -257,11 +323,11 @@ test('browser Config persists native values in system.config and preserves other
         config.delete('objectParent.child');
         config.set('afterDelete', 'present');
         await config.init();
-        assert.equal(system.stores.get('config').records.has('flag'), false);
-        assert.equal(system.stores.get('config').records.has('afterDelete'), true);
+        assert.equal(system.stores.get('config').records.get('config').flag, undefined);
+        assert.equal(system.stores.get('config').records.get('config').afterDelete, 'present');
         assert.equal(config.get('nested.child'), 'default-child');
         assert.equal(config.get('objectParent.child'), 'legacy-child');
-        assert.equal(system.stores.get('config').records.get('objectParent').value.child, undefined);
+        assert.equal(system.stores.get('config').records.get('config').objectParent.child, undefined);
         assert.equal(config.get('nested.keep'), 'manual-keep');
 
         assert.strictEqual(config.clear(), config);
@@ -277,6 +343,63 @@ test('browser Config persists native values in system.config and preserves other
         config.set('workerValue', 42);
         await config.init();
         assert.equal(config.get('workerValue'), 42, 'IndexedDB access does not require a window global');
+    } finally {
+        delete globalThis.window;
+        delete globalThis.indexedDB;
+    }
+});
+
+test('browser Config migrates per-key records without changing other system stores', async () => {
+    const indexedDB = createIndexedDB();
+    await new Promise((resolve, reject) => {
+        const request = indexedDB.open('system');
+        request.onupgradeneeded = () => {
+            const configStore = request.result.createObjectStore('config', { keyPath: 'key' });
+            configStore.records.set('host', { key: 'host', value: 'cocreatejs.com' });
+            configStore.records.set('socket.frameSize', { key: 'socket.frameSize', value: 65536 });
+            configStore.records.set('localSocketMessage', { key: 'localSocketMessage', value: 'transient' });
+            const state = request.result.createObjectStore('state', { keyPath: 'uuid' });
+            state.records.set('state-1', { uuid: 'state-1', value: 'keep' });
+        };
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve();
+    });
+    globalThis.indexedDB = indexedDB;
+    globalThis.window = { localStorage: { getItem: () => null } };
+    try {
+        const { default: config } = await importIsolatedBrowser(`migration-${Date.now()}`);
+        await config.init();
+        const system = indexedDB.databases.get('system');
+        assert.equal(system.stores.get('config').keyPath, null);
+        assert.deepEqual(system.stores.get('config').records.get('config'), {
+            host: 'cocreatejs.com', socket: { frameSize: 65536 }
+        });
+        assert.equal(config.get('host'), 'cocreatejs.com');
+        assert.deepEqual(config.get('socket'), { frameSize: 65536 });
+        assert.equal(system.stores.get('state').records.get('state-1').value, 'keep');
+    } finally {
+        delete globalThis.window;
+        delete globalThis.indexedDB;
+    }
+});
+
+test('separate Config contexts preserve concurrent runtime mutations', async () => {
+    const indexedDB = createIndexedDB();
+    const storageValues = new Map();
+    globalThis.indexedDB = indexedDB;
+    globalThis.window = { localStorage: { getItem: key => storageValues.get(key) ?? null } };
+    try {
+        const [{ default: first }, { default: second }] = await Promise.all([
+            importIsolatedBrowser(`first-${Date.now()}`), importIsolatedBrowser(`second-${Date.now()}`)
+        ]);
+        await Promise.all([first.init(), second.init()]);
+        first.set('firstContext', { value: 1 });
+        second.set('secondContext', { value: 2 });
+        await Promise.all([first.init(), second.init()]);
+        const system = indexedDB.databases.get('system');
+        assert.deepEqual(system.stores.get('config').records.get('config'), {
+            firstContext: { value: 1 }, secondContext: { value: 2 }
+        });
     } finally {
         delete globalThis.window;
         delete globalThis.indexedDB;

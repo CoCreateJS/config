@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../src/browser.js'), 'utf8')
     .replace("import { configAPI, registerAdapter } from './core.js';", '')
+    .replace("import { dotNotationToObject, getValueFromObject } from '@cocreate/utils';", '')
     .replace('export default configAPI;', '');
 
 test('native browser storage is available during Config initialization', () => {
@@ -16,6 +17,8 @@ test('native browser storage is available during Config initialization', () => {
     let adapter;
     vm.runInNewContext(source, {
         window: { localStorage }, configAPI: {},
+        dotNotationToObject: () => ({}),
+        getValueFromObject: () => undefined,
         registerAdapter: value => { adapter = value; }
     });
     assert.equal(adapter.getLocalStorageItem('token'), 'existing-session');
@@ -31,7 +34,8 @@ test('blocked browser storage does not prevent Config initialization', () => {
     Object.defineProperty(window, 'localStorage', { get() { throw new Error('Blocked'); } });
     let adapter;
     vm.runInNewContext(source, {
-        window, configAPI: {}, registerAdapter: value => { adapter = value; }
+        window, configAPI: {}, dotNotationToObject: () => ({}), getValueFromObject: () => undefined,
+        registerAdapter: value => { adapter = value; }
     });
     assert.equal(adapter.getLocalStorageItem('token'), null);
 });
