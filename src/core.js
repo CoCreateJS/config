@@ -128,6 +128,7 @@ function trackRuntimeMutation(key, clear = false) {
 
 const isSetValue = value => value !== undefined && value !== null && value !== '';
 const isPresentValue = value => value !== undefined && value !== null;
+const missingConfigValue = Symbol('missing config value');
 
 function readManualOverride(key) {
     const storedValue = adapter.getLocalStorageItem(key);
@@ -148,8 +149,8 @@ function isConfigObject(value) {
 
 function getLegacyConfig() {
     if (!adapter.isBrowser) return globalConfigCache;
-    const windowConfig = adapter.getGlobalConfig() || {};
-    return Object.keys(windowConfig).length ? windowConfig : globalConfigCache;
+    const windowConfig = adapter.getGlobalConfig();
+    return windowConfig === undefined || windowConfig === null ? globalConfigCache : windowConfig;
 }
 
 function cloneConfigValue(value, seen = new WeakMap()) {
@@ -231,24 +232,212 @@ function getEffectiveConfig() {
     return snapshot;
 }
 
-function resolveConfigValue(key, includeEnvironment = true) {
-    if (adapter.isBrowser) {
-        if (includeEnvironment) {
-            const manualOverride = readManualOverride(key);
-            if (manualOverride.found) return manualOverride;
+function readSourcePath(source, path) {
+    const value = readSourceValue(source, path);
+    return value === missingConfigValue
+        ? { found: false, value: undefined }
+        : { found: true, value };
+}
+
+function readSourceValue(source, path) {
+    if (!path.includes('.') && !path.includes('[')) {
+        if (!source || !Object.hasOwn(source, path)) return missingConfigValue;
+        const value = source[path];
+        return value === undefined || value === null ? missingConfigValue : value;
+    }
+    const nestedValue = getValueFromObject(source, path);
+    if (nestedValue !== undefined && nestedValue !== null) return nestedValue;
+    if (source && Object.hasOwn(source, path)) {
+        const value = source[path];
+        if (value !== undefined && value !== null) return value;
+    }
+    return missingConfigValue;
+}
+
+function pathPrefixes(path) {
+    const parts = path.replace(/\[(\d+)\]/g, '.$1').split('.');
+    return parts.map((_, index) => parts.slice(0, index + 1).join('.'));
+}
+
+function mergeResolvedValue(current, value, source) {
+    if (value === undefined || value === null) return current;
+    if (isConfigObject(value)) {
+        if (!current.found || !isConfigObject(current.value)) {
+            return { found: true, value: cloneConfigValue(value), source };
         }
+        const merged = cloneConfigValue(current.value);
+        mergeConfigObject(merged, value);
+        return { found: true, value: merged, source };
+    }
+    return { found: true, value: cloneConfigValue(value), source };
+}
 
-        const runtimeValue = getValueFromObject(localConfigCache, key);
-        if (isPresentValue(runtimeValue)) return { found: true, value: runtimeValue };
-
-        const globalValue = getValueFromObject(getLegacyConfig(), key);
-        if (isPresentValue(globalValue)) return { found: true, value: globalValue };
-
-        const defaultValue = getValueFromObject(initializedDefaults, key);
-        if (isPresentValue(defaultValue)) return { found: true, value: defaultValue };
-        return { found: false, value: undefined };
+function applySourcePath(current, sourceObject, path, source) {
+    const prefixes = pathPrefixes(path);
+    for (const ancestorPath of prefixes.slice(0, -1)) {
+        const ancestor = readSourcePath(sourceObject, ancestorPath);
+        if (ancestor.found && !isConfigObject(ancestor.value)) {
+            current = { found: false, value: undefined, source };
+        }
     }
 
+    const exact = readSourcePath(sourceObject, path);
+    if (exact.found) current = mergeResolvedValue(current, exact.value, source);
+
+    if (source !== 'legacy' || !isConfigObject(current.value)) return current;
+    const dottedPrefix = `${path}.`;
+    for (const sourceKey of Object.keys(sourceObject || {})) {
+        if (!sourceKey.startsWith(dottedPrefix)) continue;
+        if (!current.found || !isConfigObject(current.value)) {
+            current = { found: true, value: {}, source };
+        } else {
+            current = { ...current, value: cloneConfigValue(current.value), source };
+        }
+        mergeConfigPath(current.value, sourceKey.slice(dottedPrefix.length), sourceObject[sourceKey]);
+    }
+    return current;
+}
+
+function valueWithinPath(value, path) {
+    let current = value;
+    const parts = path.replace(/\[(\d+)\]/g, '.$1').split('.');
+    for (let index = 0; index < parts.length; index++) {
+        if (current == null || (typeof current !== 'object' && typeof current !== 'function')) {
+            return { found: false, blocked: true, value: undefined };
+        }
+        if (!Object.hasOwn(current, parts[index])) return { found: false, blocked: false, value: undefined };
+        current = current[parts[index]];
+        if ((current === undefined || current === null) && index < parts.length - 1) {
+            return { found: false, blocked: true, value: undefined };
+        }
+    }
+    return { found: current !== undefined && current !== null, blocked: false, value: current };
+}
+
+function collectSubtreePaths(source, path, paths) {
+    const subtree = readSourcePath(source, path);
+    if (subtree.found && isConfigObject(subtree.value)) collectConfigPaths(subtree.value, paths, path);
+    const dottedPrefix = `${path}.`;
+    for (const key of Object.keys(source || {})) {
+        if (!key.startsWith(dottedPrefix)) continue;
+        paths.add(key);
+        if (isConfigObject(source[key])) collectConfigPaths(source[key], paths, key);
+    }
+}
+
+function resolveBrowserObjectPath(path, includeDefaults = true, includeManual = true) {
+    const legacyConfig = getLegacyConfig() || {};
+    const sources = [
+        ...(includeDefaults ? [[initializedDefaults, 'default']] : []),
+        [legacyConfig, 'legacy'],
+        [localConfigCache, 'runtime']
+    ];
+    let resolved = { found: false, value: undefined };
+    let hasObjectSubtree = false;
+    for (const [sourceObject, source] of sources) {
+        const exact = readSourcePath(sourceObject, path);
+        if (exact.found && isConfigObject(exact.value)) hasObjectSubtree = true;
+        resolved = applySourcePath(resolved, sourceObject, path, source);
+        if (resolved.found && isConfigObject(resolved.value)) hasObjectSubtree = true;
+    }
+
+    if (includeManual) {
+        const prefixes = pathPrefixes(path);
+        for (const ancestorPath of prefixes.slice(0, -1)) {
+            const override = readManualOverride(ancestorPath);
+            if (!override.found) continue;
+            const value = override.value;
+            if (!isConfigObject(value) && !Array.isArray(value)) {
+                resolved = { found: false, value: undefined, source: 'manual' };
+                continue;
+            }
+            const nested = valueWithinPath(value, path.slice(ancestorPath.length + 1));
+            if (nested.blocked) resolved = { found: false, value: undefined, source: 'manual' };
+            else if (nested.found) resolved = mergeResolvedValue(resolved, nested.value, 'manual');
+            else if (Array.isArray(value)) resolved = { found: false, value: undefined, source: 'manual' };
+        }
+
+        const exactOverride = readManualOverride(path);
+        if (exactOverride.found) resolved = mergeResolvedValue(resolved, exactOverride.value, 'manual');
+
+        if (hasObjectSubtree) {
+            const relevantPaths = new Set();
+            for (const [sourceObject] of sources) collectSubtreePaths(sourceObject, path, relevantPaths);
+            for (const candidatePath of [...relevantPaths]
+                .filter(candidate => candidate.startsWith(`${path}.`))
+                .sort((left, right) => left.split('.').length - right.split('.').length)) {
+                const override = readManualOverride(candidatePath);
+                if (!override.found) continue;
+                if (!resolved.found || !isConfigObject(resolved.value)) {
+                    resolved = { found: true, value: {}, source: 'manual' };
+                } else {
+                    resolved = { ...resolved, value: cloneConfigValue(resolved.value), source: 'manual' };
+                }
+                mergeConfigPath(resolved.value, candidatePath.slice(path.length + 1), override.value);
+            }
+        }
+    }
+    return resolved;
+}
+
+/** Resolve scalar paths directly and construct only the requested subtree for objects. */
+function resolveBrowserPath(path, includeDefaults = true, includeManual = true) {
+    return resolveBrowserScalarPath(path, includeDefaults, includeManual) ||
+        resolveBrowserObjectPath(path, includeDefaults, includeManual);
+}
+
+function resolveBrowserScalarPath(path, includeDefaults, includeManual) {
+    if (path.includes('[')) return undefined;
+    const sources = [
+        ...(includeDefaults ? [[initializedDefaults, 'default']] : []),
+        [getLegacyConfig() || {}, 'legacy'],
+        [localConfigCache, 'runtime']
+    ];
+    let resolved = { found: false, value: undefined };
+
+    for (const [source, name] of sources) {
+        for (let index = path.indexOf('.'); index !== -1; index = path.indexOf('.', index + 1)) {
+            const ancestor = readSourceValue(source, path.slice(0, index));
+            if (ancestor !== missingConfigValue && !isConfigObject(ancestor)) {
+                resolved = { found: false, value: undefined };
+            }
+        }
+        const exact = readSourceValue(source, path);
+        if (exact !== missingConfigValue) {
+            if (isConfigObject(exact)) return undefined;
+            resolved = { found: true, value: exact, source: name };
+        }
+    }
+
+    if (includeManual) {
+        for (let index = path.indexOf('.'); index !== -1; index = path.indexOf('.', index + 1)) {
+            const ancestor = readManualOverride(path.slice(0, index));
+            if (!ancestor.found) continue;
+            if (!isConfigObject(ancestor.value) && !Array.isArray(ancestor.value)) {
+                resolved = { found: false, value: undefined };
+                continue;
+            }
+            const nested = valueWithinPath(ancestor.value, path.slice(index + 1));
+            if (nested.blocked) resolved = { found: false, value: undefined };
+            else if (nested.found) {
+                if (isConfigObject(nested.value)) return undefined;
+                resolved = { found: true, value: nested.value, source: 'manual' };
+            } else if (Array.isArray(ancestor.value)) resolved = { found: false, value: undefined };
+        }
+
+        const manual = readManualOverride(path);
+        if (manual.found) {
+            if (isConfigObject(manual.value)) return undefined;
+            resolved = { ...manual, source: 'manual' };
+        }
+    }
+
+    return resolved.found
+        ? { ...resolved, value: cloneConfigValue(resolved.value) }
+        : resolved;
+}
+
+function resolveConfigValue(key, includeEnvironment = true) {
     const localValue = getValueFromObject(localConfigCache, key);
     if (isSetValue(localValue)) return { found: true, value: localValue };
 
@@ -271,26 +460,11 @@ function resolveConfigValue(key, includeEnvironment = true) {
 
 async function resolvePromptValue(key, includeEnvironment = true) {
     if (adapter.isBrowser) {
-        let resolved = includeEnvironment ? readManualOverride(key) : { found: false, value: undefined };
-        let source = resolved.found ? 'manual' : undefined;
-        if (!resolved.found) {
-            const runtimeValue = getValueFromObject(localConfigCache, key);
-            if (isPresentValue(runtimeValue)) {
-                resolved = { found: true, value: runtimeValue };
-                source = 'runtime';
-            }
-        }
-        if (!resolved.found) {
-            const globalValue = getValueFromObject(getLegacyConfig(), key);
-            if (isPresentValue(globalValue)) {
-                resolved = { found: true, value: globalValue };
-                source = 'legacy';
-            }
-        }
+        const resolved = resolveBrowserPath(key, false, includeEnvironment);
         if (!resolved.found) return { found: false, value: undefined };
         const value = await resolveValue(resolved.value);
         return isPresentValue(value)
-            ? { found: true, value, source }
+            ? { found: true, value, source: resolved.source }
             : { found: false, value: undefined };
     }
 
@@ -331,11 +505,8 @@ export function get(key) {
     if (arguments.length === 0 && adapter.isBrowser) return getEffectiveConfig();
     if (!key || typeof key !== 'string') return null;
     if (adapter.isBrowser) {
-        const effectiveValue = getValueFromObject(getEffectiveConfig(), key);
-        if (effectiveValue !== undefined) return cloneConfigValue(effectiveValue);
-        const manualOverride = readManualOverride(key);
-        if (manualOverride.found) return cloneConfigValue(manualOverride.value);
-        return null;
+        const resolved = resolveBrowserPath(key);
+        return resolved.found ? resolved.value : null;
     }
     const resolved = resolveConfigValue(key);
     return resolved.found ? resolved.value : null;

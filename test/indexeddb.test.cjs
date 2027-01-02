@@ -178,6 +178,19 @@ test('browser Config persists native values in system.config and preserves other
             child: 'runtime-child', keep: 'manual-keep', legacyValue: true
         });
 
+        storageValues.set('nested', '{"child":"manual-parent","manual":true}');
+        assert.equal(config.get('nested.child'), 'manual-parent', 'manual ancestor objects override lower-priority children');
+        assert.deepEqual(config.get('nested'), {
+            child: 'manual-parent', keep: 'manual-keep', legacyValue: true, manual: true
+        });
+        storageValues.set('nested', 'false');
+        assert.equal(config.get('nested.child'), null, 'a manual scalar ancestor blocks lower-priority descendants');
+        storageValues.set('nested.child', '"manual-child"');
+        assert.equal(config.get('nested.child'), 'manual-child', 'a more specific manual child can override its scalar ancestor');
+        assert.deepEqual(config.get('nested'), { keep: 'manual-keep', child: 'manual-child' });
+        storageValues.delete('nested');
+        storageValues.delete('nested.child');
+
         const objectValue = { nested: ['kept', 3] };
         config.set('flag', false);
         config.set('count', 0);
@@ -188,10 +201,28 @@ test('browser Config persists native values in system.config and preserves other
         config.set('localSocketMessage', 'transient-pointer');
         await config.init();
 
+        const originalLegacyConfig = window.CoCreateConfig;
+        window.CoCreateConfig = new Proxy(originalLegacyConfig, {
+            ownKeys() { throw new Error('keyed read enumerated the complete configuration'); }
+        });
+        assert.equal(config.get('flag'), false, 'scalar reads use direct path lookup');
+        assert.equal(config.get('nested.child'), 'runtime-child', 'nested scalar reads use direct path lookup');
+        assert.equal(config.get('missing.key'), null);
+        assert.throws(() => config.get(), /keyed read enumerated the complete configuration/,
+            'only get() without arguments traverses the complete configuration');
+        window.CoCreateConfig = originalLegacyConfig;
+
         storageValues.set('list', '[2,false]');
         storageValues.set('object', '{"manual":true}');
         assert.deepEqual(config.get('list'), [2, false]);
+        assert.equal(config.get('list.0'), 2, 'an indexed read resolves through a manual array override');
+        assert.equal(config.get('list.1'), false, 'falsy values in manual arrays remain present');
+        assert.equal(config.get('list.2'), null, 'a missing manual array index does not fall back to lower values');
         assert.deepEqual(config.get('object'), { nested: ['kept', 3], manual: true });
+        storageValues.set('object.nested', '[4,false]');
+        assert.deepEqual(config.get('object'), { nested: [4, false], manual: true },
+            'a manual array replaces a lower-priority nested array');
+        storageValues.delete('object.nested');
         storageValues.delete('list');
         storageValues.delete('object');
 
@@ -212,6 +243,10 @@ test('browser Config persists native values in system.config and preserves other
         assert.equal(snapshot.localSocketMessage, undefined);
         assert.equal(snapshot.manual, undefined, 'unknown localStorage values are omitted from snapshots');
         assert.equal(snapshot.unrelated, undefined, 'unrelated localStorage values are omitted');
+        for (const path of ['nested.child', 'nested.keep', 'flag', 'count', 'list', 'object']) {
+            assert.deepEqual(config.get(path), path.split('.').reduce((value, key) => value?.[key], snapshot),
+                `keyed read agrees with the effective snapshot for ${path}`);
+        }
         snapshot.nested.child = 'snapshot mutation';
         assert.equal(config.get('nested.child'), 'runtime-child', 'snapshots do not expose mutable internal state');
         snapshot.object.nested[0] = 'snapshot mutation';

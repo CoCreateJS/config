@@ -290,9 +290,7 @@ registerAdapter({
 
     flushRuntimeConfig,
 
-    getGlobalConfig: () => {
-        return (typeof window !== 'undefined' && window.CoCreateConfig) || {};
-    },
+    getGlobalConfig: () => typeof window === 'undefined' ? undefined : window.CoCreateConfig,
 
     setGlobalConfig: (config) => {
         if (typeof window !== 'undefined') {
