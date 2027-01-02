@@ -7,7 +7,7 @@ const source = fs.readFileSync(require.resolve('../src/browser.js'), 'utf8')
     .replace("import { dotNotationToObject, getValueFromObject } from '@cocreate/utils';", '')
     .replace('export default configAPI;', '');
 
-test('native browser storage is available during Config initialization', () => {
+test('browser Config exposes localStorage as a read-only source', () => {
     const values = new Map([['token', 'existing-session'], ['clientId', 'existing-client']]);
     const localStorage = {
         getItem: key => values.get(key) ?? null,
@@ -23,10 +23,10 @@ test('native browser storage is available during Config initialization', () => {
     });
     assert.equal(adapter.getLocalStorageItem('token'), 'existing-session');
     assert.equal(adapter.getLocalStorageItem('clientId'), 'existing-client');
-    adapter.setLocalStorageItem('token', 'new-session');
-    assert.equal(values.get('token'), 'new-session');
-    adapter.removeLocalStorageItem('token');
-    assert.equal(values.has('token'), false);
+    assert.equal(adapter.setLocalStorageItem, undefined);
+    assert.equal(adapter.removeLocalStorageItem, undefined);
+    assert.equal(adapter.clearLocalStorage, undefined);
+    assert.deepEqual([...values], [['token', 'existing-session'], ['clientId', 'existing-client']]);
 });
 
 test('blocked browser storage does not prevent Config initialization', () => {

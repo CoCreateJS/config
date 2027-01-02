@@ -279,24 +279,6 @@ registerAdapter({
         return nativeLocalStorage ? nativeLocalStorage.getItem(key) : null;
     },
     
-    setLocalStorageItem: (key, value) => {
-        if (nativeLocalStorage) {
-            nativeLocalStorage.setItem(key, value);
-        }
-    },
-    
-    removeLocalStorageItem: (key) => {
-        if (nativeLocalStorage) {
-            nativeLocalStorage.removeItem(key);
-        }
-    },
-    
-    clearLocalStorage: () => {
-        if (nativeLocalStorage && typeof nativeLocalStorage.clear === 'function') {
-            nativeLocalStorage.clear();
-        }
-    },
-
     loadRuntimeConfig,
 
     setRuntimeConfig: updateRuntimeConfig,

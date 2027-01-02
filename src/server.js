@@ -128,10 +128,6 @@ function saveConfig(filePath, content) {
 registerAdapter({
     isBrowser: false,
     getLocalStorageItem: () => null,
-    setLocalStorageItem: () => {},
-    removeLocalStorageItem: () => {},
-    clearLocalStorage: () => {},
-
     getGlobalConfig: () => {
         const globalConfigPath = path.join(os.homedir(), '.cocreate', 'config.js');
         if (fs.existsSync(globalConfigPath)) return loadConfig(globalConfigPath);

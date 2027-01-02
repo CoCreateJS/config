@@ -19,9 +19,6 @@ let globalConfigCache = {};
 let adapter = {
     isBrowser: false,
     getLocalStorageItem: (key) => null,
-    setLocalStorageItem: (key, value) => { },
-    removeLocalStorageItem: (key) => { },
-    clearLocalStorage: () => { },
     loadRuntimeConfig: async () => ({}),
     setRuntimeConfig: async (key, value) => { },
     deleteRuntimeConfig: async (key) => { },
@@ -205,8 +202,7 @@ function mergeConfigObject(target, source, prefix = '') {
     if (!source || typeof source !== 'object' || Array.isArray(source)) return target;
     for (const [key, value] of Object.entries(source)) {
         const path = prefix ? `${prefix}.${key}` : key;
-        if (path === '__proto__' || path.split('.').includes('__proto__') ||
-            path === 'localSocketMessage' || path.startsWith('localSocketMessage.') || value === null || value === undefined) continue;
+        if (path === '__proto__' || path.split('.').includes('__proto__') || value === null || value === undefined) continue;
         if (isConfigObject(value)) {
             if (!Object.keys(value).length) mergeConfigPath(target, path, value);
             else mergeConfigObject(target, value, path);
@@ -221,8 +217,7 @@ function collectConfigPaths(source, paths = new Set(), prefix = '') {
     if (!source || typeof source !== 'object' || Array.isArray(source)) return paths;
     for (const [key, value] of Object.entries(source)) {
         const path = prefix ? `${prefix}.${key}` : key;
-        if (path === '__proto__' || path.split('.').includes('__proto__') ||
-            path === 'localSocketMessage' || path.startsWith('localSocketMessage.')) continue;
+        if (path === '__proto__' || path.split('.').includes('__proto__')) continue;
         paths.add(path);
         if (isConfigObject(value)) collectConfigPaths(value, paths, path);
     }
@@ -543,11 +538,7 @@ export function set(key, value) {
     if (adapter.isBrowser) {
         dotNotationToObject({ [key]: value }, localConfigCache);
         trackRuntimeMutation(key);
-        // Socket uses this transient pointer to notify other tabs through the
-        // browser storage event. Keep that compatibility signal out of Config's
-        // normal persistence path.
-        if (key === 'localSocketMessage') adapter.setLocalStorageItem(key, value);
-        else adapter.setRuntimeConfig(key, value);
+        adapter.setRuntimeConfig(key, value);
     } else {
         const globalConfig = adapter.getGlobalConfig() || {};
         const updatedGlobalConfig = dotNotationToObject({ [key]: value }, globalConfig);

@@ -154,6 +154,7 @@ async function importIsolatedBrowser(label) {
 test('browser Config persists native values in system.config and preserves other browser data', async () => {
     const indexedDB = createIndexedDB();
     const storageValues = new Map([['manual', 'local-override'], ['unrelated', 'keep-me']]);
+    let localStorageMutationCount = 0;
     await new Promise((resolve, reject) => {
         const request = indexedDB.open('system');
         request.onupgradeneeded = () => {
@@ -169,9 +170,9 @@ test('browser Config persists native values in system.config and preserves other
     globalThis.window = {
         localStorage: {
             getItem: key => storageValues.get(key) ?? null,
-            setItem: (key, value) => storageValues.set(key, String(value)),
-            removeItem: key => storageValues.delete(key),
-            clear: () => storageValues.clear()
+            setItem: (key, value) => { localStorageMutationCount++; storageValues.set(key, String(value)); },
+            removeItem: key => { localStorageMutationCount++; storageValues.delete(key); },
+            clear: () => { localStorageMutationCount++; storageValues.clear(); }
         },
         CoCreateConfig: {
             legacy: 'window-value',
@@ -184,6 +185,7 @@ test('browser Config persists native values in system.config and preserves other
 
     try {
         const { default: config } = await import(`../src/browser.js?indexeddb-test=${Date.now()}`);
+        storageValues.set('localSocketMessage', '{"_id":"socket-ref","organizationId":"org-test"}');
         await config.init({
             defaults: { enabled: true },
             cache: 'default-cache',
@@ -206,6 +208,8 @@ test('browser Config persists native values in system.config and preserves other
         assert.equal(config.get('manual'), 'local-override');
         assert.equal(config.get('cache'), 'legacy-cache', 'legacy global values override defaults');
         assert.equal(config.get('empty'), '', 'empty strings are present values');
+        assert.deepEqual(config.get('localSocketMessage'), { _id: 'socket-ref', organizationId: 'org-test' },
+            'native storage values remain observable as external overrides');
         assert.deepEqual(config.get('socket'), { frameSize: 512 }, 'flattened legacy keys resolve as their nested parent');
         assert.equal(config.get().socket.frameSize, 512, 'flattened legacy keys match complete snapshots');
 
@@ -264,7 +268,6 @@ test('browser Config persists native values in system.config and preserves other
         config.set('list', [1, false]);
         config.set('object', objectValue);
         config.set('nested.path', 'value');
-        config.set('localSocketMessage', 'transient-pointer');
         await config.init();
 
         const originalLegacyConfig = window.CoCreateConfig;
@@ -301,7 +304,7 @@ test('browser Config persists native values in system.config and preserves other
         assert.equal(records.nested.path, 'value');
         assert.equal(records.defaults, undefined, 'initialized defaults are not persisted');
         assert.equal(records.localSocketMessage, undefined, 'the Socket storage-event pointer stays transient');
-        assert.equal(storageValues.get('localSocketMessage'), 'transient-pointer');
+        assert.equal(storageValues.get('localSocketMessage'), '{"_id":"socket-ref","organizationId":"org-test"}');
         assert.equal(storageValues.has('flag'), false, 'ordinary Config writes do not use localStorage');
         assert.equal(config.get('flag'), false, 'reads reflect mutations immediately');
 
@@ -335,7 +338,8 @@ test('browser Config persists native values in system.config and preserves other
         assert.equal(system.stores.get('config').records.size, 0);
         assert.equal(storageValues.get('unrelated'), 'keep-me');
         assert.equal(storageValues.get('manual'), 'local-override');
-        assert.equal(storageValues.get('localSocketMessage'), 'transient-pointer');
+        assert.equal(storageValues.get('localSocketMessage'), '{"_id":"socket-ref","organizationId":"org-test"}');
+        assert.equal(localStorageMutationCount, 0, 'Config operations never mutate native localStorage');
         assert.equal(config.get('defaults.enabled'), true, 'clear retains initialized defaults');
         assert.equal(config.get('cache'), 'legacy-cache');
 
